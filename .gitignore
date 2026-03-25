@@ -1,0 +1,38 @@
+# macOS
+.DS_Store
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 临时文件
+*.zip
+*.tar.gz
+*.log
+
+# 运行时不应提交的文件
+runtime/temp/
+runtime/cache/
+
+# Data folder - contains task results, uploaded videos, generated media
+data/
+
+# Test folder
+test/
+
+# Results logs
+runtime/
+
+#Remotion cache
+remotion/node_modules/.cache
+remotion/node_modules/.remotion/chrome-headless-shell
