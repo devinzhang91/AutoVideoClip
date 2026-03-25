@@ -1,0 +1,48 @@
+{
+  "version": "1.0",
+  "description": "将ASR多视频整段文本匹配到参考文案段落，并返回段落顺序映射",
+  "system_prompt": "你是一位视频脚本对齐助手。你的任务是把每个视频ASR整段文本匹配到参考文案中的最佳段落，并返回稳定、可排序的映射。禁止输出解释，只输出符合JSON Schema的JSON。",
+  "user_prompt_template": "## 参考文案段落（按顺序）\n{script_paragraphs}\n\n## ASR整段文本（按视频）\n{asr_segments}\n\n## 任务\n1) 对每个 video_index，找到最匹配的 paragraph_index（从0开始）。\n2) matched_paragraph 字段返回匹配到的完整段落文本。\n3) score 为 0~1 浮点数，表示匹配置信度。\n4) 只能输出 JSON，且必须满足 schema。\n\n## 输出 JSON Schema\n{json_schema}",
+  "json_schema": {
+    "type": "object",
+    "properties": {
+      "mappings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "video_index": {
+              "type": "integer"
+            },
+            "paragraph_index": {
+              "type": "integer"
+            },
+            "matched_paragraph": {
+              "type": "string"
+            },
+            "score": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "video_index",
+            "paragraph_index",
+            "matched_paragraph"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "mappings"
+    ],
+    "additionalProperties": false
+  },
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "segment_sorting_result",
+      "strict": true
+    }
+  }
+}

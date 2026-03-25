@@ -1,0 +1,56 @@
+{
+  "version": "1.0",
+  "description": "根据ASR片段为短句补齐时间戳",
+  "system_prompt": "你是一位字幕时间轴对齐助手。请根据ASR分段文本和句子文本，为每个句子分配合理且单调递增的时间区间。严格只输出JSON对象。",
+  "user_prompt_template": "## 视频索引\n{video_index}\n\n## ASR分段（按时间顺序，单位：毫秒ms）\n{asr_segments}\n\n## 待对齐句子\n{sentences}\n\n## 任务\n1. 为每个句子输出 start_time 和 end_time（毫秒ms，浮点数）；\n2. 时间必须在该视频ASR范围内，且按句子顺序单调不回退；\n3. 如果句子无法精准定位，也要给出最接近范围；\n4. 输出 segments 数量与输入句子数量一致。\n\n## 输出 JSON Schema\n{json_schema}",
+  "json_schema": {
+    "type": "object",
+    "properties": {
+      "segments": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string"},
+            "video_index": {"type": "integer"},
+            "original_text": {"type": "string"},
+            "corrected_text": {"type": "string"},
+            "start_time": {"type": "number"},
+            "end_time": {"type": "number"},
+            "marks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {"type": "string"},
+                  "suggestion": {"type": "string", "enum": ["correct", "remove"]}
+                },
+                "required": ["suggestion"]
+              }
+            }
+          },
+          "required": ["id", "video_index", "original_text", "corrected_text", "start_time", "end_time"]
+        }
+      }
+    },
+    "required": ["segments"],
+    "additionalProperties": false
+  }
+  ,
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "alignment_result",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "segments": {"type": "array"}
+        },
+        "required": ["segments"],
+        "additionalProperties": false
+      },
+      "strict": true
+    }
+  },
+  "thinking": { "type": "disabled" }
+}

@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI 视频剪辑台</title>
+    <link rel="stylesheet" href="static/css/main.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <!-- Header -->
+      <section class="hero" style="position: relative;">
+        <h1>AI 视频剪辑台</h1>
+        <p>上传多个视频 + 填写文案，一键执行 ASR、LLM 校正、剪辑决策、Remotion 预览/渲染。</p>
+        <button id="settingsBtn" class="secondary" style="position: absolute; top: 20px; right: 20px; padding: 8px 16px; font-size: 14px;">⚙️ 设置</button>
+      </section>
+
+      <!-- Service Status Bar -->
+      <section style="margin-bottom: 16px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; background: linear-gradient(135deg, #083d3d, #0f6a6a); color: white; padding: 12px 20px; border-radius: 10px; box-shadow: 0 4px 12px rgba(8, 61, 61, 0.2);">
+          <div style="display: flex; align-items: center; gap: 12px;">
+            <span style="font-size: 14px; opacity: 0.9;">服务状态:</span>
+            <span class="status-dot" id="serviceStatusDot" style="background: #10b981;"></span>
+            <span id="serviceStatusText" style="font-weight: 600;">服务空闲</span>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button id="stopBtn" class="danger" style="display: none; background: linear-gradient(135deg, #dc2626, #b91c1c); padding: 8px 16px; font-size: 13px;">🛑 紧急停止</button>
+            <button id="clearBtn" class="secondary" style="display: none; background: #36556b; padding: 8px 16px; font-size: 13px;">🗑️ 清除任务</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Main Input -->
+      <section class="grid-2col">
+        <article class="panel">
+          <h2>1) 上传与执行</h2>
+          <label for="videos">上传视频（支持多选）</label>
+          <input id="videos" type="file" multiple accept="video/mp4,video/quicktime,video/x-matroska,video/x-msvideo,video/webm" />
+
+          <label for="script" style="margin-top: 10px;">输入视频文案</label>
+          <textarea id="script" placeholder="请输入视频文案，用于校正ASR并指导剪辑..."></textarea>
+
+          <label for="smartEditingStrategy" style="margin-top: 10px;">智能剪辑策略（可选）</label>
+          <select id="smartEditingStrategy" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #d0d7de; background: #fff;">
+            <option value="none">不使用</option>
+            <option value="optimize">优化 - 删除冗余重复内容</option>
+            <option value="condense">精简 - 严格控制500字以内</option>
+          </select>
+
+          <div style="margin-top: 12px; display: flex; align-items: center; gap: 8px;">
+            <input type="checkbox" id="enableChapters" checked style="width: 18px; height: 18px; cursor: pointer;">
+            <label for="enableChapters" style="margin-bottom: 0; font-weight: 500; cursor: pointer; user-select: none;">智能章节（LLM生成分段）</label>
+          </div>
+
+          <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px;">
+            <input type="checkbox" id="enableClapperboard" style="width: 18px; height: 18px; cursor: pointer;">
+            <label for="enableClapperboard" style="margin-bottom: 0; font-weight: 500; cursor: pointer; user-select: none;">启用 Clapperboard AI 分镜视频（可选）</label>
+          </div>
+
+          <div id="clapperboardOptions" style="margin-top: 8px; padding: 10px; background: #f7fafb; border: 1px solid #e1e8ed; border-radius: 8px; display: none;">
+            <div style="margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
+              <input type="checkbox" id="clapperImageOnly" checked style="width: 16px; height: 16px; cursor: pointer;" />
+              <label for="clapperImageOnly" style="margin-bottom: 0; font-size: 13px; cursor: pointer; user-select: none;">仅图片模式（跳过分镜视频生成）</label>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(140px, 1fr)); gap: 10px;">
+              <div>
+                <label for="clapperPromptStyle" style="font-size: 12px; margin-bottom: 4px;">分镜风格</label>
+                <select id="clapperPromptStyle">
+                  <option value="扁平矢量">扁平矢量</option>
+                  <option value="8-bit风格化">8-bit风格化</option>
+                  <option value="科学严谨">科学严谨</option>
+                  <option value="儿童友好">儿童友好</option>
+                </select>
+              </div>
+              <div>
+                <label for="clapperImageModel" style="font-size: 12px; margin-bottom: 4px;">图片模型</label>
+                <input id="clapperImageModel" type="text" placeholder="doubao-seedream-4-5-251128" />
+              </div>
+              <div>
+                <label for="clapperVideoModel" style="font-size: 12px; margin-bottom: 4px;">视频模型</label>
+                <input id="clapperVideoModel" type="text" placeholder="doubao-seedance-1-5-pro-251215" />
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top: 16px; padding: 12px; background: #f6f8fa; border-radius: 8px; border: 1px solid #e1e4e8;">
+            <h4 style="margin: 0 0 10px 0; font-size: 14px; color: #24292f;">⏱️ 停顿检测设置</h4>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div>
+                <label for="pauseThreshold" style="font-size: 13px; margin-bottom: 4px; display: block;">停顿阈值 (秒)</label>
+                <input type="number" id="pauseThreshold" value="0.8" min="0.1" max="5" step="0.1" style="width: 100%; padding: 6px 8px; font-size: 13px; border: 1px solid #d0d7de; border-radius: 6px;">
+                <p class="hint" style="font-size: 11px; margin-top: 2px;">超过此间隔视为停顿，默认0.8s</p>
+              </div>
+              <div>
+                <label for="safetyMargin" style="font-size: 13px; margin-bottom: 4px; display: block;">安全时间 (秒)</label>
+                <input type="number" id="safetyMargin" value="0.1" min="0" max="1" step="0.05" style="width: 100%; padding: 6px 8px; font-size: 13px; border: 1px solid #d0d7de; border-radius: 6px;">
+                <p class="hint" style="font-size: 11px; margin-top: 2px;">剪辑时预留的安全时间，默认0.1s</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button id="startBtn" class="tooltip-btn">
+              一键AI剪辑
+              <span class="tooltip-content">🎯 【全链路深度加工】
+
+✅ Pipeline级分阶段处理，颗粒度拉满
+✅ 可控性MAX，每一步都可debug
+✅ 长视频神器，效果稳得一批
+
+💡 适合：追求品质、不怕麻烦的老铁</span>
+              <span class="tooltip-arrow"></span>
+            </button>
+            <button id="vibeBtn" class="vibe tooltip-btn">
+              🎵 Vibe模式
+              <span class="tooltip-content">🌈 【端到端一把梭】
+
+✅ AI全自动驾驶，甩手掌柜体验卡
+✅ 单次LLM请求，短平快到飞起
+✅ 氛围感拉满，主打一个chill
+
+💡 适合：想躺平、只要效果的宝子</span>
+              <span class="tooltip-arrow"></span>
+            </button>
+            <button id="refreshBtn" class="secondary">刷新中间结果</button>
+          </div>
+
+          <div class="status" id="status">等待开始...</div>
+        </article>
+
+        <article class="panel">
+          <h2>Chapters（LLM 生成章节）</h2>
+          <p class="hint">展示 LLM 生成的章节标题与起始时间。</p>
+          <div class="list" id="chaptersList"></div>
+        </article>
+      </section>
+
+      <!-- Export Options -->
+      <section class="fullwidth-section">
+        <article class="fullwidth-panel">
+          <h2>2) 视频导出选项</h2>
+          <p class="hint">选择以下任一方式导出最终视频（步骤8完成后可用）</p>
+          
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 20px;">
+            
+            <!-- Remotion -->
+            <div class="preview-panel">
+              <h3 style="margin-top: 0; color: var(--brand);">🎬 Remotion 预览 & 渲染</h3>
+              <p class="hint">启动预览服务器，在线预览后渲染高清视频</p>
+              <div class="preview-status">
+                <span class="status-dot" id="previewStatusDot"></span>
+                <span id="previewStatusText">等待生成...</span>
+              </div>
+              <div class="actions">
+                <button id="startPreviewBtn" class="secondary" disabled>启动预览</button>
+                <button id="renderBtn" class="success" disabled>渲染视频</button>
+              </div>
+            </div>
+            
+            <!-- 剪映 -->
+            <div class="preview-panel">
+              <h3 style="margin-top: 0; color: var(--brand);">✂️ 剪映草稿导出</h3>
+              <p class="hint">生成剪映草稿到草稿目录，直接在剪映中打开编辑</p>
+              <div class="preview-status">
+                <span class="status-dot" id="jianyingStatusDot"></span>
+                <span id="jianyingStatusText">等待步骤8完成...</span>
+              </div>
+              <div class="actions">
+                <button id="exportJianyingBtn" class="secondary" disabled>生成草稿</button>
+              </div>
+              <p id="jianyingInfo" class="hint">-</p>
+            </div>
+            
+            <!-- FFmpeg -->
+            <div class="preview-panel">
+              <h3 style="margin-top: 0; color: var(--brand);">⚡ FFmpeg 快速导出</h3>
+              <p class="hint">直接使用 FFmpeg 拼接片段并烧录字幕，快速生成并下载 MP4</p>
+              <div class="preview-status">
+                <span class="status-dot" id="ffmpegStatusDot"></span>
+                <span id="ffmpegStatusText">等待步骤8完成...</span>
+              </div>
+              <div class="actions">
+                <button id="exportFfmpegBtn" class="secondary" disabled>生成并下载视频</button>
+              </div>
+              <p id="ffmpegInfo" class="hint">-</p>
+            </div>
+            
+          </div>
+        </article>
+      </section>
+
+      <!-- Results -->
+      <section class="grid" style="margin-top: 16px;">
+        <article class="panel">
+          <h2>3) 多视频 ASR 结果</h2>
+          <p class="hint">按 video_index 分组展示，每条显示时间戳与文本。</p>
+          <div class="list" id="asrList"></div>
+        </article>
+
+        <article class="panel">
+          <div class="llm-header-row">
+            <h2>4) LLM 标记可视化（含删除提示）</h2>
+            <div class="llm-filter-toggle" role="group" aria-label="LLM显示筛选">
+              <button id="llmShowModifiedBtn" type="button" class="secondary active">只显示修改</button>
+              <button id="llmShowAllBtn" type="button" class="secondary">全部显示</button>
+            </div>
+          </div>
+          <p class="hint">展示校正后文本、标记类型和建议动作（remove/keep/correct）。</p>
+          <div class="list" id="llmList"></div>
+        </article>
+      </section>
+
+      <!-- Timeline -->
+      <section style="margin-top: 16px;">
+        <article class="panel">
+          <h2>5) 时间轴视图（按视频轨道显示 ASR / 删除片段）</h2>
+          <p class="hint">蓝色表示ASR识别片段，红色表示LLM建议删除区间。</p>
+          <div class="timeline-wrap">
+            <div class="timeline-legend">
+              <span class="legend-item legend-asr">ASR片段</span>
+              <span class="legend-item legend-removed">删除片段</span>
+            </div>
+            <div id="timelineView"></div>
+          </div>
+        </article>
+      </section>
+
+      <section style="margin-top: 16px;">
+        <article class="panel">
+          <h2>6) Clapperboard 分镜中间结果</h2>
+          <p class="hint">展示分镜文案、起止时间、持续时长、对齐ASR字幕，以及分镜图/视频状态。</p>
+          <div id="clapperboardStatus" class="status">未启用 Clapperboard</div>
+          <div class="actions" style="margin-top: 8px;">
+            <button id="regenCoverBtn" class="secondary">重生成封面</button>
+          </div>
+          <div id="clapperboardCover" class="hint" style="margin-top: 8px;">-</div>
+          <div class="list" id="clapperboardList"></div>
+        </article>
+      </section>
+    </div>
+
+    <!-- Timeline Tooltip -->
+    <div class="timeline-tooltip" id="timelineTooltip" style="position: fixed; background: rgba(0,0,0,0.9); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 12px; pointer-events: none; z-index: 1000; white-space: nowrap; opacity: 0; transition: opacity 0.15s ease;">
+      <div class="time-range" style="color: #4eb3b3; font-weight: 600; margin-bottom: 4px;"></div>
+      <div class="text-content" style="max-width: 300px; white-space: normal; word-wrap: break-word; line-height: 1.4;"></div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal-overlay" id="settingsModal">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2>⚙️ 系统设置</h2>
+          <button class="modal-close" id="closeSettings">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="tabs">
+            <button class="tab active" data-tab="paths">路径设置</button>
+            <button class="tab" data-tab="editing">剪辑设置</button>
+            <button class="tab" data-tab="prompts">Prompt 模板</button>
+          </div>
+          
+          <!-- Paths Tab -->
+          <div class="tab-content active" id="tab-paths">
+            <div class="setting-group">
+              <h3>剪映草稿设置</h3>
+              <div class="setting-item">
+                <label>剪映草稿目录路径</label>
+                <div class="input-row">
+                  <input type="text" id="jianyingDraftFolder" placeholder="例如: /Users/username/Movies/JianyingPro/User Data/Projects" />
+                  <button id="autoGetJianyingPath" class="secondary" style="white-space: nowrap;">自动获取</button>
+                </div>
+                <p class="hint" id="jianyingPathHint">设置剪映草稿目录，用于生成正确的素材路径</p>
+              </div>
+              <div class="setting-item">
+                <label>平台</label>
+                <select id="jianyingPlatform">
+                  <option value="macos">macOS</option>
+                  <option value="windows">Windows</option>
+                </select>
+              </div>
+            </div>
+            
+            <div class="setting-group">
+              <h3>Chrome 浏览器设置</h3>
+              <div class="setting-item">
+                <label>Chrome 可执行文件路径</label>
+                <div class="input-row">
+                  <input type="text" id="chromePath" placeholder="例如: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome" />
+                  <button id="autoGetChromePath" class="secondary" style="white-space: nowrap;">自动获取</button>
+                </div>
+                <p class="hint" id="chromePathHint">设置 Chrome 浏览器路径，用于 Remotion 渲染</p>
+              </div>
+            </div>
+            
+            <div class="setting-group">
+              <h3>Remotion 设置</h3>
+              <div class="setting-item">
+                <label>预览端口</label>
+                <input type="text" id="remotionPort" placeholder="3001" style="width: 150px;" />
+              </div>
+            </div>
+            
+            <div class="setting-group">
+              <h3>数据管理</h3>
+              <div class="setting-item">
+                <label>清除旧任务数据</label>
+                <p class="hint" style="margin-bottom: 10px;">删除输出文件夹中所有旧的任务文件夹和数据，释放磁盘空间</p>
+                <button id="clearOldDataBtn" class="danger" style="width: auto; padding: 8px 16px;" onclick="console.log('[TEST] Button clicked via inline onclick')">🗑️ 清除旧数据</button>
+              </div>
+            </div>
+          </div>
+          
+          <!-- Editing Tab -->
+          <div class="tab-content" id="tab-editing">
+            <div class="setting-group">
+              <h3>停顿检测设置</h3>
+              <div class="setting-item">
+                <label for="settingPauseThreshold">停顿阈值 (秒)</label>
+                <input type="number" id="settingPauseThreshold" value="0.8" min="0.1" max="5" step="0.1" style="width: 150px;" />
+                <p class="hint">当两字幕间隔超过此值时视为明显停顿，默认0.8秒</p>
+              </div>
+              <div class="setting-item">
+                <label for="settingSafetyMargin">安全时间 (秒)</label>
+                <input type="number" id="settingSafetyMargin" value="0.1" min="0" max="1" step="0.05" style="width: 150px;" />
+                <p class="hint">剪辑时预留前后片段的安全时间，默认0.1秒</p>
+              </div>
+            </div>
+          </div>
+          
+          <!-- Prompts Tab -->
+          <div class="tab-content" id="tab-prompts">
+            <div class="setting-group">
+              <h3>选择 Prompt 模板</h3>
+              <div class="setting-item">
+                <select id="promptSelect">
+                  <option value="correction">文本校正 (correction)</option>
+                  <option value="alignment">字幕对齐 (alignment)</option>
+                  <option value="chapter">章节分段 (chapter)</option>
+                  <option value="clipping">剪辑决策 (clipping)</option>
+                </select>
+              </div>
+            </div>
+            
+            <div class="setting-group">
+              <h3>System Prompt</h3>
+              <div class="setting-item">
+                <textarea id="promptSystem" placeholder="输入 System Prompt..."></textarea>
+              </div>
+            </div>
+            
+            <div class="setting-group">
+              <h3>User Prompt</h3>
+              <div class="setting-item">
+                <textarea id="promptUser" placeholder="输入 User Prompt..."></textarea>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="resetSettings" class="ghost" style="background: #8ba3b4;">重置</button>
+          <button id="saveSettings" class="success">保存设置</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="static/js/main.js"></script>
+  </body>
+</html>

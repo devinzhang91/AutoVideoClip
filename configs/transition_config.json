@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "default_duration": 1.5,
+  "types": {
+    "fade_in": {
+      "name": "淡入",
+      "duration_range": [0.3, 1.0],
+      "default_duration": 0.5,
+      "parameters": {}
+    },
+    "chapter_card": {
+      "name": "章节卡片",
+      "duration_range": [1.0, 3.0],
+      "default_duration": 1.5,
+      "parameters": {
+        "backgrounds": ["gradient_blue", "gradient_purple", "gradient_orange", "solid_dark"],
+        "title_animations": ["fade_in", "slide_from_bottom", "scale_up", "typewriter"],
+        "subtitle_animations": ["fade_in", "slide_from_left", "slide_from_right"]
+      }
+    }
+  }
+}

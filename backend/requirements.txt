@@ -1,0 +1,10 @@
+fastapi==0.116.1
+uvicorn[standard]==0.35.0
+python-multipart==0.0.20
+pydantic==2.11.7
+httpx==0.28.1
+aiohttp==3.9.3
+orjson==3.10.18
+funasr==1.1.6
+psutil==6.1.0
+tiktoken==0.12.0

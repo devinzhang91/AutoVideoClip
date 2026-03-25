@@ -1,0 +1,76 @@
+{
+  "version": "1.0",
+  "paths": {
+    "data_root": "./data",
+    "temp_root": "./temp",
+    "output_root": "./output"
+  },
+  "video": {
+    "supported_formats": [
+      "mp4",
+      "mov",
+      "mkv",
+      "avi",
+      "webm"
+    ],
+    "default_resolution": [
+      1920,
+      1080
+    ],
+    "default_fps": 30,
+    "default_codec": "libx264",
+    "default_crf": 18
+  },
+  "audio": {
+    "extract_codec": "pcm_s16le",
+    "extract_sample_rate": 16000,
+    "extract_channels": 1
+  },
+  "asr": {
+    "provider": "volcano",
+    "fallback_to_local": false,
+    "max_concurrency": 5,
+    "model": "paraformer-zh",
+    "punc_model": "ct-punc",
+    "language": "zh-CN"
+  },
+  "llm": {
+    "correction_max_concurrency": 5
+  },
+  "remotion": {
+    "enabled": true,
+    "service_url": "http://localhost:3001",
+    "timeout": 600,
+    "preview_port": 3001,
+    "auto_render": false
+  },
+  "clip_merge": {
+    "enabled": true,
+    "padding_ms": 100,
+    "description": "Merge continuous non-remove sentences into larger clips to reduce fragmentation"
+  },
+  "jianying": {
+    "platform": "macos",
+    "draft_folder": "/Users/zhangyoujin/Movies/JianyingPro/User Data/Projects/com.lveditor.draft",
+    "segment_gap_ms": 100,
+    "subtitle_gap_ms": 10,
+    "subtitle_style": {
+      "size": 15.0,
+      "align": "center"
+    },
+    "description": "剪映草稿导出配置，platform可选macos/windows，draft_folder设置剪映草稿目录路径"
+  },
+  "editing": {
+    "pause_threshold": 0.8,
+    "safety_margin": 0.1,
+    "description": "剪辑设置：pause_threshold为停顿检测阈值(秒)，safety_margin为剪辑安全时间(秒)"
+  },
+  "ffmpeg_pipeline": {
+    "enabled": true,
+    "output_codec": "libx264",
+    "output_preset": "medium",
+    "output_crf": 23,
+    "audio_bitrate": "128k",
+    "description": "FFmpeg直接视频生成配置"
+  }
+}

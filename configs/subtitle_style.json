@@ -1,0 +1,33 @@
+{
+  "version": "1.0",
+  "default_style": {
+    "font_family": "Noto Sans SC",
+    "font_size": 64,
+    "font_weight": "bold",
+    "color": "#FFFFFF",
+    "opacity": 1.0,
+    "background_color": "transparent",
+    "background_opacity": 0.0,
+    "stroke": {
+      "enabled": true,
+      "color": "#000000",
+      "width": 20
+    },
+    "shadow": {
+      "enabled": true,
+      "color": "#000000",
+      "blur": 4,
+      "offset_x": 2,
+      "offset_y": 2
+    },
+    "position": {
+      "alignment": "bottom_center",
+      "y_offset": 70,
+      "x_offset": 0
+    },
+    "text": {
+      "max_chars_per_line": 20,
+      "line_spacing": 1.5
+    }
+  }
+}

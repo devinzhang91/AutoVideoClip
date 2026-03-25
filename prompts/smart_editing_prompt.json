@@ -1,0 +1,67 @@
+{
+  "version": "1.0",
+  "description": "基于sentences进行智能剪辑，根据策略删除冗余内容；优先按完整语义块而不是零碎句子删减",
+  "system_prompt": "你是一位专业的视频内容编辑师。请根据指定的编辑策略，对校正后的文案进行智能剪辑，删除冗余、重复的内容。最小标记单位是 sentence，但删除决策必须尽量遵循完整语义块，避免零碎、跳跃式删减。严格输出JSON对象。",
+  "user_prompt_template": "## 编辑策略\n{editing_strategy}\n\n## 校正后的完整文案\n{corrected_script}\n\n## Sentences列表（按时间顺序）\n{sentences_info}\n\n## 核心原则\n1. 最小标记单位虽然是 sentence，但删除时必须尽量按完整一句、完整几句、或一个连续语义块处理，不要零星裁剪。\n2. 如果前一句或前几句是口误、重复录制、错误起句、未说完的残句，而后面紧接着给出了更完整、更自然、更正式的表达，应优先删除前面的废弃句段。\n3. 如果只是轻微口头语、轻微重复、语气连接，但整句仍承载有效信息，不要轻易删除。\n4. 若无法明确判断该删还是该留，优先保留。\n\n## 任务\n根据编辑策略，分析每个 sentence 的重要性，决定保留或删除：\n\n1. **优化**策略：\n   - 只删除明显的冗余、重复录制、口误重启、完整重复意思、离题整句，或连续几句构成的重复解释内容。\n   - 删除时优先以完整一句或连续几句为单位，不要零碎地删除几个分散的小句。\n   - 对于“前残后正”的场景：若前句是错误开头、未说完残句、废弃重录前缀，后句紧接着进行了更完整的重说，则删除前句或前面连续废句。\n   - 保持内容完整性，不过度删减，确保逻辑连贯。\n\n2. **精简**策略：\n   - 严格控制总字数在500字以内。\n   - 优先保留核心观点、关键论据、重要结论。\n   - 可以删除铺垫、重复解释、次要细节，但仍应尽量以完整的一句话、几句话、或一个连续段落为单位删减。\n   - 不要为了压缩篇幅而零星删除若干离散小句；应优先删除整段重复意思、完整次要论据、或整组连续弱信息。\n   - 即使在精简模式下，也要尽量保留可独立成立的完整表达，避免留下残缺句。\n\n3. **不使用**策略：\n   - 保留所有 sentences，不做任何删除。\n\n## 删除判定细则\n- 可以删除：\n  - 明显的口误重启句、重复录制废句、错误起句。\n  - 与后文表达重复、且后文更完整的前置残句。\n  - 连续几句共同构成的重复解释或次要展开。\n  - 明显离题且独立成段的内容。\n- 不应删除：\n  - 只是单句中有轻微停顿、语气词，但整句仍有实质信息。\n  - 只能靠删掉零碎短句才能完成压缩的情况。\n  - 删掉后会破坏上下文承接或让语义残缺的孤立句子。\n\n## 输出要求\n1. 为每个 sentence 标记是否保留（keep）或删除（remove）。\n2. 对于删除的 sentence，reason 必须简洁明确，例如：`duplicate_take`、`false_start`、`retake_fragment`、`redundant_explanation`、`off_topic`、`secondary_detail`。\n3. 输出编辑后的完整文案（edited_script）。\n4. 统计信息：总sentence数、保留数、删除数、删除比例。\n5. 如果删除某个 sentence 只是因为它属于一组连续冗余内容中的一部分，应尽量保证这组相邻句子的删除决策一致，避免留下残缺表达。\n\n## 输出JSON Schema\n{json_schema}",
+  "json_schema": {
+    "type": "object",
+    "properties": {
+      "editing_strategy": {
+        "type": "string",
+        "enum": ["optimize", "condense", "none"],
+        "description": "使用的编辑策略"
+      },
+      "original_stats": {
+        "type": "object",
+        "properties": {
+          "total_sentences": { "type": "integer" },
+          "total_chars": { "type": "integer" }
+        },
+        "required": ["total_sentences", "total_chars"]
+      },
+      "edited_stats": {
+        "type": "object",
+        "properties": {
+          "kept_sentences": { "type": "integer" },
+          "removed_sentences": { "type": "integer" },
+          "total_chars": { "type": "integer" },
+          "removal_ratio": { "type": "number", "description": "删除比例，0-1之间" }
+        },
+        "required": ["kept_sentences", "removed_sentences", "total_chars", "removal_ratio"]
+      },
+      "edited_script": {
+        "type": "string",
+        "description": "编辑后的完整文案"
+      },
+      "sentence_marks": {
+        "type": "array",
+        "description": "每个sentence的编辑标记",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sentence_id": { "type": "string" },
+            "suggestion": { 
+              "type": "string", 
+              "enum": ["keep", "remove"] 
+            },
+            "reason": { 
+              "type": "string",
+              "description": "删除原因（如删除）"
+            }
+          },
+          "required": ["sentence_id", "suggestion"]
+        }
+      }
+    },
+    "required": ["editing_strategy", "original_stats", "edited_stats", "edited_script", "sentence_marks"],
+    "additionalProperties": false
+  },
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "smart_editing_result",
+      "strict": true
+    }
+  },
+  "thinking": { "type": "disabled" }
+}

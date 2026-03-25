@@ -1,0 +1,170 @@
+{
+  "version": "3.0",
+  "description": "基于sentences进行章节分段，支持大章节和小章节（子章节）结构，为每个sentence添加chapter标记",
+  "system_prompt": "你是一位资深的视频内容策划师。请分析校正后的文案，将其分成大章节，并在需要时将大章节细分为小章节（用于列举1、2、3等内容），为每个sentence添加chapter标记。严格输出JSON对象。重要：最小切分单位是sentence，不是video。\n\n章节结构规则：\n1. 大章节（main_chapter）：视频的主要分段，每个大章节有一个清晰的标题\n2. 小章节（sub_chapter）：当大章节内部包含列举内容（如'第一点、第二点、第三点'或'首先、其次、最后'）时，将每个列举项作为一个小章节\n3. 小章节必须属于某个大章节，使用chapter_index关联到对应的大章节",
+  "user_prompt_template": "## 校正后的文案\n{final_script}\n\n## Sentences列表（按时间顺序）\n{sentences_info}\n\n## 可用过场动画\n{transition_types}\n\n## 任务\n1. 将文案分成3到5个大章节，每个大章节包含：\n   - title: 章节标题（简洁有力，5-10字）\n   - subtitle: 章节副标题（补充说明，10-20字）\n   - summary: 章节内容概要\n   - transition_type: 与下一个大章节之间的过场动画类型\n   - transition_duration_ms: 过场持续时间（毫秒，建议500-2000）\n   - has_sub_chapters: 是否有小章节（布尔值，当内容包含列举1、2、3等时设为true）\n\n2. 如果大章节包含列举内容（如步骤、要点、方法等），细分出小章节：\n   - 小章节必须属于对应的大章节\n   - 小章节标题格式：数字序号 + 简要说明（如'1. 温度控制'）\n   - 小章节没有过场动画，使用简单的淡入淡出效果\n   - 小章节的显示时间较短（约1-1.5秒）\n\n3. 为章节边界添加标记（重要：只标记章节开始的句子，不标记所有句子）：\n   - 只包含大章节开始 (is_chapter_start=true) 和小章节开始 (is_sub_chapter_start=true) 的句子\n   - 不要为每个句子都生成标记，只标记章节边界点，保持 sentence_marks 列表简短\n   - sentence_marks 用于视频渲染时确定章节标题的显示时间点\n   \n重要：main_chapters 和 sub_chapters 中的 sentence_id 表示章节出现的精确位置。\n\n## 样式规范\n- 大章节样式：屏幕中间1/3区域显示，带半透明阴影背景，字体较大\n- 小章节样式：屏幕1/5区域显示，带轻微阴影背景，字体中等\n- 小章节用于展示列举项，如：'第一步：xxx'、'要点1：xxx'\n\n## 输出JSON Schema\n{json_schema}\n",
+  "json_schema": {
+    "type": "object",
+    "properties": {
+      "total_main_chapters": {
+        "type": "integer",
+        "minimum": 2,
+        "maximum": 6,
+        "description": "大章节数量"
+      },
+      "total_sub_chapters": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "小章节总数量"
+      },
+      "main_chapters": {
+        "type": "array",
+        "description": "大章节列表",
+        "items": {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "description": "大章节索引"
+            },
+            "title": {
+              "type": "string",
+              "description": "章节标题"
+            },
+            "subtitle": {
+              "type": "string",
+              "description": "章节副标题"
+            },
+            "summary": {
+              "type": "string",
+              "description": "章节内容概要"
+            },
+            "text": {
+              "type": "string",
+              "description": "章节包含的完整文案"
+            },
+            "sentence_id": {
+              "type": "string",
+              "description": "章节起始位置的句子ID"
+            },
+            "transition_type": {
+              "type": "string"
+            },
+            "transition_duration_ms": {
+              "type": "integer"
+            },
+            "has_sub_chapters": {
+              "type": "boolean",
+              "description": "是否有小章节"
+            },
+            "sub_chapter_indices": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "description": "包含的小章节索引列表"
+            }
+          },
+          "required": [
+            "index",
+            "title",
+            "subtitle",
+            "sentence_id",
+            "has_sub_chapters"
+          ]
+        }
+      },
+      "sub_chapters": {
+        "type": "array",
+        "description": "小章节列表（用于列举内容）",
+        "items": {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "description": "小章节索引"
+            },
+            "parent_chapter_index": {
+              "type": "integer",
+              "description": "所属大章节索引"
+            },
+            "title": {
+              "type": "string",
+              "description": "小章节标题（如'1. 温度控制'）"
+            },
+            "subtitle": {
+              "type": "string",
+              "description": "小章节副标题（可选）"
+            },
+            "sentence_id": {
+              "type": "string",
+              "description": "小章节起始位置的句子ID"
+            },
+            "display_style": {
+              "type": "string",
+              "enum": [
+                "numbered",
+                "bullet"
+              ],
+              "description": "显示样式：numbered数字序号，bullet项目符号"
+            }
+          },
+          "required": [
+            "index",
+            "parent_chapter_index",
+            "title",
+            "sentence_id"
+          ]
+        }
+      },
+      "sentence_marks": {
+        "type": "array",
+        "description": "章节边界标记列表，只包含章节开始的句子",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sentence_id": {
+              "type": "string"
+            },
+            "chapter_index": {
+              "type": "integer",
+              "description": "所属大章节索引"
+            },
+            "sub_chapter_index": {
+              "type": "integer",
+              "description": "所属小章节索引，-1表示无"
+            },
+            "is_chapter_start": {
+              "type": "boolean",
+              "description": "是否大章节开始的第一个句子"
+            },
+            "is_sub_chapter_start": {
+              "type": "boolean",
+              "description": "是否小章节开始"
+            }
+          },
+          "required": [
+            "sentence_id",
+            "chapter_index"
+          ]
+        }
+      }
+    },
+    "required": [
+      "total_main_chapters",
+      "main_chapters",
+      "sentence_marks"
+    ],
+    "additionalProperties": false
+  },
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "chapters_result",
+      "strict": true
+    }
+  },
+  "thinking": {
+    "type": "disabled"
+  }
+}

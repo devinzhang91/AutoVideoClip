@@ -1,0 +1,57 @@
+{
+  "version": "1.0",
+  "active_provider": "volcano_llm",
+  "providers": {
+    "ollama": {
+      "enabled": false,
+      "base_url": "http://localhost:11434/v1",
+      "api_key": "ollama",
+      "model": "qwen2.5:14b",
+      "timeout": 600,
+      "max_tokens": 131072,
+      "temperature": 0.3
+    },
+    "volcano_llm": {
+      "enabled": true,
+      "api_style": "responses",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "api_key": "YOUR_VOLCANO_API_KEY",
+      "model": "doubao-seed-2-0-lite-260215",
+      "image_model": "doubao-seedream-4-5-251128",
+      "video_model": "doubao-seedance-1-5-pro-251215",
+      "image_generation_endpoint": "/images/generations",
+      "video_generation_task_endpoint": "/contents/generations/tasks",
+      "timeout": 600,
+      "max_tokens": 131072,
+      "thinking": "disabled"
+    },
+    "volcano_asr": {
+      "enabled": true,
+      "app_key": "YOUR_VOLCANO_APP_KEY",
+      "access_key": "YOUR_VOLCANO_ACCESS_KEY",
+      "resource_id": "volc.bigasr.sauc.duration",
+      "ws_url": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream",
+      "segment_duration_ms": 200,
+      "verify_ssl": false,
+      "request_options": {
+        "model_name": "bigmodel",
+        "enable_itn": true,
+        "enable_punc": true,
+        "enable_ddc": true,
+        "show_utterances": true,
+        "enable_nonstream": false
+      }
+    }
+  },
+  "prompt_files": {
+    "correction": "prompts/correction_prompt.json",
+    "clipping": "prompts/clipping_prompt.json",
+    "chapter": "prompts/chapter_prompt.json",
+    "alignment": "prompts/alignment_prompt.json"
+  },
+  "subtitle_alignment": {
+    "strategy": "C",
+    "compare_all": true,
+    "low_conf_threshold": 0.72
+  }
+}
