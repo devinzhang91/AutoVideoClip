@@ -22,6 +22,7 @@ class ClapperboardOptions(BaseModel):
     pip_scale: float = Field(default=0.24, gt=0.1, le=0.6)
     pip_margin_right: int = Field(default=48, ge=0)
     pip_margin_bottom: int = Field(default=48, ge=0)
+    pip_mode: str = Field(default="pip", description="画中画模式: pip=跟随字幕时长, image=配图模式(最大5秒)")
 
 
 class TaskCreateRequest(BaseModel):

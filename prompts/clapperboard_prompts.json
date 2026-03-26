@@ -1,7 +1,64 @@
 {
   "article_splitter": {
     "description": "Clapperboard分镜切分模板",
-        "template": "你的任务是将提供的科普文章按照科普PPT单页内容的方式进行切分，并以JSON格式输出结果。请仔细阅读以下文章：\n<科普文章>\n{article_text}\n</科普文章>\n\n在处理过程中，请遵循以下规则：\n1. 分段原则：将主题一致、内容不跳跃的内容作为一个小分段，每个分段对应科普PPT的一页内容，每个分段不宜过长（建议1-2句话左右，可根据内容逻辑调整，不需要按照原文中的序号进行切分，如果内容过长（比如超过了2句话或者30字）则可以切分成两段\n2. 内容一致性：确保每个分段的内容与原文完全一致，不得添加、删除或修改任何文字\n3. 逻辑连贯性：同一主题或逻辑单元的内容应尽量放在同一分段中，保持段落内部的连贯性，避免内容跳跃\n4. 完整性：所有原文内容必须被包含在输出的分段中，不得遗漏任何部分\n\n## 输出要求\n请将结果整理成JSON格式，包含以下三个字段：\n1. **summary**：文章的简要内容概述（50-100字），用于为后续分镜生成提供上下文\n2. **keywords**：文章的核心关键词（3-6个），用逗号分隔，帮助后续生成与主题一致的图片\n3. **segments**：切分后的分段数组，每个元素为一个分段的文本内容\n\n输出示例如下：\n{{\n  \"summary\": \"本文介绍了xxx的科普知识，重点讲解了xxx的原理和应用...\",\n  \"keywords\": \"关键词1, 关键词2, 关键词3\",\n  \"segments\": [\n    \"第一段内容...\",\n    \"第二段内容...\"\n  ]\n}}\n\n请确保输出严格符合JSON格式要求，且分段内容准确无误。现在开始处理。"
+    "system_prompt": "你是一位专业的科普视频内容策划师，擅长将长篇文章切分成适合视频分镜的短句。请严格按照JSON Schema格式输出。",
+    "user_prompt_template": "## 待处理文章\n{article_text}\n\n## 切分要求\n1. **分段长度**：每段2-4句话，不超过50字\n2. **内容一致**：保持原文文字不变，不得添加或删除\n3. **逻辑连贯**：同主题内容放在同一段\n4. **完整覆盖**：所有原文必须被包含\n\n## 输出格式\n{json_schema}",
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "description": "文章摘要（50-100字）"
+        },
+        "keywords": {
+          "type": "string",
+          "description": "核心关键词（3-6个），逗号分隔"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "单个分镜文本"
+          },
+          "minItems": 1
+        }
+      },
+      "required": ["summary", "keywords", "segments"],
+      "additionalProperties": false
+    },
+    "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "article_split",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "summary": {"type": "string"},
+            "keywords": {"type": "string"},
+            "segments": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["summary", "keywords", "segments"],
+          "additionalProperties": false
+        },
+        "strict": true
+      }
+    },
+    "thinking": {"type": "disabled"},
+    "few_shot_examples": [
+      {
+        "input": {
+          "article_text": "人工智能是计算机科学的一个分支，旨在开发能够模拟人类智能的机器。"
+        },
+        "output": {
+          "summary": "本文介绍了人工智能的基本概念和定义。",
+          "keywords": "人工智能, 计算机科学, 机器智能",
+          "segments": [
+            "人工智能是计算机科学的一个分支。",
+            "旨在开发能够模拟人类智能的机器。"
+          ]
+        }
+      }
+    ]
   },
   "prompt_generator": {
     "description": "风格化Prompt生成模板",
@@ -13,11 +70,65 @@
       "扁平矢量": "flat design illustration, vector art style, thick bold black outlines, simple rounded shapes, infographic aesthetic, educational explainer video style, solid flat colors, no gradients, minimal shading, clean light background",
       "科学严谨": "scientific illustration, realistic rendering, detailed accuracy, clean composition, professional documentation style, neutral lighting, light background, no artistic interpretation"
     },
-    "template": "## 文章上下文信息\n<文章摘要>{article_summary}</文章摘要>\n<关键词>{article_keywords}</关键词>\n\n## 当前分镜内容\n{segment_text}\n\n以上是我的视频文案的一个分镜片段，请结合文章的整体主题（摘要和关键词），将这个分镜转换成科普视频里面的PPT图片内容。\n\n要求：\n1. 提示词使用英文输出\n2. 图片中不能出现任何中文文字\n3. 结合文章摘要和关键词，确保图片内容与文章整体主题一致\n4. 避免真实摄影场景，突出科普表达\n5. 最后追加风格描述：{style_description}\n\n只输出JSON对象，格式：{\"prompt\":\"...\"}"
+    "user_prompt_template": "## 文章上下文\n摘要：{article_summary}\n关键词：{article_keywords}\n\n## 分镜内容\n{segment_text}\n\n## 要求\n1. 英文输出\n2. 无中文文字\n3. 符合文章主题\n4. 科普风格，避免真实摄影\n5. 追加风格：{style_description}\n\n## 输出格式\n{json_schema}",
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "生成的图片Prompt（英文）"
+        }
+      },
+      "required": ["prompt"],
+      "additionalProperties": false
+    },
+    "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "image_prompt",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "prompt": {"type": "string"}
+          },
+          "required": ["prompt"],
+          "additionalProperties": false
+        },
+        "strict": true
+      }
+    },
+    "thinking": {"type": "disabled"}
   },
   "video_prompt_generator": {
     "description": "视频动态化Prompt生成模板",
     "system_message": "You are an expert in analyzing images and creating dynamic video prompts.",
-    "template": "Analyze the segment text and create a dynamic video prompt for transforming a static 2D illustration into a short video.\n\n<Segment Text>\n{segment_text}\n</Segment Text>\n\nRequirements:\n1. Subtle natural movements only\n2. Keep flat 2D style\n3. Keep text stable and unchanged\n4. No large color shifts\n5. No atmospheric effects\n6. Camera static\n7. Duration: 5 seconds\n\nOnly return JSON object: {\"prompt\":\"...\"}"
+    "user_prompt_template": "## 分镜内容\n{segment_text}\n\n## 要求\n1. 细微自然动效\n2. 保持2D风格\n3. 文字稳定\n4. 无大色移\n5. 无氛围效果\n6. 镜头静止\n7. 时长5秒\n\n## 输出格式\n{json_schema}",
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "生成的视频Prompt（英文）"
+        }
+      },
+      "required": ["prompt"],
+      "additionalProperties": false
+    },
+    "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "video_prompt",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "prompt": {"type": "string"}
+          },
+          "required": ["prompt"],
+          "additionalProperties": false
+        },
+        "strict": true
+      }
+    },
+    "thinking": {"type": "disabled"}
   }
 }

@@ -18,10 +18,19 @@ from app.config import load_prompt_template
 from app.services.llm_service import LLMService
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import read_json, write_json
+from app.utils.text_utils import normalize_text, safe_float, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
-_PUNCT_RE = re.compile(r"[\s\u3000，。！？；：、,.!?;:'\"“”‘’()（）\[\]{}<>《》/\\\-—_~`|+*=^%$#@&]")
+# Constants
+MIN_VIDEO_DURATION_SEC = 4
+MAX_VIDEO_DURATION_SEC = 12
+SCENE_TEXT_TRUNCATE_LEN = 420
+FALLBACK_CHUNK_SIZE = 36
+MAX_SEMAPHORE_CONCURRENCY = 4
+MAX_IMAGE_GENERATION_CONCURRENCY = 5
+MAX_IMAGE_GENERATION_RETRIES = 3
+MAX_IMAGE_MODE_DURATION_MS = 5000  # 5 seconds max for image mode
 
 
 class ClapperboardOrchestratorService:
@@ -39,21 +48,23 @@ class ClapperboardOrchestratorService:
         self.clapper_prompts = load_prompt_template("clapperboard_prompts.json")
 
     def _now(self) -> str:
-        return datetime.now(tz=timezone.utc).isoformat()
+        return utc_now_iso()
 
     def _normalize(self, text: str) -> str:
-        text = (text or "").lower()
-        text = _PUNCT_RE.sub("", text)
-        return text.strip()
+        return normalize_text(text)
 
     def _is_meaningful_text(self, text: str) -> bool:
         return bool(self._normalize(text))
 
     def _safe_float(self, value: Any, default: float = 0.0) -> float:
+        return safe_float(value, default)
+
+    def _safe_read_json(self, path: Path, default: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Read JSON file, returning default if file doesn't exist or is invalid."""
         try:
-            return float(value)
+            return read_json(path)
         except Exception:
-            return default
+            return default if default is not None else {}
 
     def _get_clapper_prompt(self, *keys: str, default: Any = "") -> Any:
         node: Any = self.clapper_prompts
@@ -100,16 +111,16 @@ class ClapperboardOrchestratorService:
 
     def _duration_to_video_seconds(self, duration_sec: float) -> int:
         # Seedance duration must be integer and we round up to avoid under-duration.
-        return max(4, min(12, int(math.ceil(max(0.2, duration_sec)))))
+        return max(MIN_VIDEO_DURATION_SEC, min(MAX_VIDEO_DURATION_SEC, int(math.ceil(max(0.2, duration_sec)))))
 
     def _build_video_clip_plan(self, total_duration_sec: float) -> list[dict[str, Any]]:
-        rounded_total = max(4, int(math.ceil(max(0.2, total_duration_sec))))
-        if rounded_total <= 12:
+        rounded_total = max(MIN_VIDEO_DURATION_SEC, int(math.ceil(max(0.2, total_duration_sec))))
+        if rounded_total <= MAX_VIDEO_DURATION_SEC:
             return [{"mode": "sequential", "duration": rounded_total}]
 
         plan: list[dict[str, Any]] = []
         remaining = rounded_total
-        while remaining > 12:
+        while remaining > MAX_VIDEO_DURATION_SEC:
             plan.append({"mode": "dynamic", "duration": 5})
             remaining -= 5
 
@@ -117,7 +128,7 @@ class ClapperboardOrchestratorService:
             plan.pop()
             remaining += 5
 
-        plan.append({"mode": "sequential", "duration": max(4, remaining)})
+        plan.append({"mode": "sequential", "duration": max(MIN_VIDEO_DURATION_SEC, remaining)})
         return plan
 
     def _concat_scene_videos(self, clip_paths: list[Path], output_path: Path) -> bool:
@@ -196,7 +207,7 @@ class ClapperboardOrchestratorService:
         # fallback split if punctuation is sparse
         if len(chunks) <= 1 and script:
             raw = script.strip()
-            step = 36
+            step = FALLBACK_CHUNK_SIZE
             chunks = [chunk for chunk in (raw[i:i + step] for i in range(0, len(raw), step)) if self._is_meaningful_text(chunk)]
 
         if not chunks and self._is_meaningful_text(script):
@@ -220,7 +231,7 @@ class ClapperboardOrchestratorService:
             scenes = self._split_script_to_scenes(script)
             return script[:120], [], scenes
 
-        template = str(self._get_clapper_prompt("article_splitter", "template", default="")).strip()
+        template = str(self._get_clapper_prompt("article_splitter", "user_prompt_template", default="")).strip()
         if not template:
             scenes = self._split_script_to_scenes(script)
             return script[:120], [], scenes
@@ -335,14 +346,14 @@ class ClapperboardOrchestratorService:
             return image_prompts, self._build_video_prompts(image_prompts)
 
         style_description = self._resolve_style_description(style)
-        prompt_template = str(self._get_clapper_prompt("prompt_generator", "template", default="")).strip()
+        prompt_template = str(self._get_clapper_prompt("prompt_generator", "user_prompt_template", default="")).strip()
         prompt_system = str(self._get_clapper_prompt("prompt_generator", "system_message", default="You are a prompt engineer.")).strip()
-        video_template = str(self._get_clapper_prompt("video_prompt_generator", "template", default="")).strip()
+        video_template = str(self._get_clapper_prompt("video_prompt_generator", "user_prompt_template", default="")).strip()
         video_system = str(self._get_clapper_prompt("video_prompt_generator", "system_message", default="You are a video prompt engineer.")).strip()
 
         keywords_text = ", ".join(article_keywords or [])
 
-        sem = asyncio.Semaphore(4)
+        sem = asyncio.Semaphore(MAX_SEMAPHORE_CONCURRENCY)
 
         async def gen_one(scene: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
             scene_id = str(scene.get("scene_id", ""))
@@ -759,33 +770,50 @@ class ClapperboardOrchestratorService:
         prompt_by_scene = {str(x.get("scene_id")): x for x in image_prompts}
         image_model = self._resolve_image_model(config)
         image_size = self._image_size(config)
-        image_items: list[dict[str, Any]] = []
-        for scene in scenes:
+
+        sem = asyncio.Semaphore(MAX_IMAGE_GENERATION_CONCURRENCY)
+
+        async def gen_one_image(scene: dict[str, Any]) -> dict[str, Any]:
             scene_id = scene.get("scene_id")
             image_path = self.fm.clapperboard_images_dir(task_id) / f"{scene_id}.png"
             prompt = str((prompt_by_scene.get(str(scene_id)) or {}).get("image_prompt", "")).strip()
-            result = await self._generate_scene_image(prompt, image_model, image_size, image_path)
-            status = "completed"
-            generation_mode = "volcengine_text_to_image"
-            error = ""
-            if not result.get("success"):
+
+            async with sem:
+                for attempt in range(MAX_IMAGE_GENERATION_RETRIES):
+                    result = await self._generate_scene_image(prompt, image_model, image_size, image_path)
+                    if result.get("success"):
+                        return {
+                            "scene_id": scene_id,
+                            "image_path": str(image_path),
+                            "status": "completed",
+                            "image_prompt": prompt,
+                            "model": image_model,
+                            "size": image_size,
+                            "generation_mode": "volcengine_text_to_image",
+                            "error": "",
+                            "generated_at": self._now(),
+                        }
+                    logger.warning("[Clapperboard] image generation attempt %d failed for scene %s: %s", attempt + 1, scene_id, result.get("error", ""))
+                    if attempt < MAX_IMAGE_GENERATION_RETRIES - 1:
+                        await asyncio.sleep(1.5 * (attempt + 1))
+
+                # All retries exhausted, use placeholder
                 self._build_placeholder_image(image_path)
-                status = "fallback"
-                generation_mode = "placeholder_fallback"
-                error = str(result.get("error", ""))
-            image_items.append(
-                {
+                return {
                     "scene_id": scene_id,
                     "image_path": str(image_path),
-                    "status": status,
+                    "status": "fallback",
                     "image_prompt": prompt,
                     "model": image_model,
                     "size": image_size,
-                    "generation_mode": generation_mode,
-                    "error": error,
+                    "generation_mode": "placeholder_fallback",
+                    "error": f"all {MAX_IMAGE_GENERATION_RETRIES} retries failed",
                     "generated_at": self._now(),
                 }
-            )
+
+        logger.info("[Clapperboard] image generation start: %d scenes, concurrency=%d, max_retries=%d", len(scenes), MAX_IMAGE_GENERATION_CONCURRENCY, MAX_IMAGE_GENERATION_RETRIES)
+        image_items: list[dict[str, Any]] = await asyncio.gather(*(gen_one_image(scene) for scene in scenes))
+        logger.info("[Clapperboard] image generation complete: %d/%d succeeded", sum(1 for item in image_items if item.get("status") == "completed"), len(image_items))
 
         write_json(self.fm.clapperboard_images_file(task_id), {"task_id": task_id, "items": image_items})
         # Initialize videos artifact early so manifest writing never depends on missing files.
@@ -807,51 +835,8 @@ class ClapperboardOrchestratorService:
             },
         )
 
-    def _build_subtitle_char_timeline(self, alignment_segments: list[dict[str, Any]]) -> tuple[str, list[tuple[float, float]]]:
-        chars: list[str] = []
-        times: list[tuple[float, float]] = []
-        for seg in alignment_segments:
-            text = str(seg.get("corrected_text", "") or seg.get("original_text", "") or "")
-            if not text:
-                continue
-            start = self._safe_float(seg.get("start_time", 0.0))
-            end = self._safe_float(seg.get("end_time", start))
-            if end < start:
-                end = start
-            dur = max(1e-6, end - start)
-            per = dur / max(1, len(text))
-            for i, ch in enumerate(text):
-                norm = self._normalize(ch)
-                if not norm:
-                    continue
-                chars.append(norm)
-                times.append((start + i * per, start + (i + 1) * per))
-        return "".join(chars), times
-
-    def _best_fuzzy_window(self, source: str, target: str, min_index: int) -> tuple[int, int, float]:
-        if not source or not target or min_index >= len(source):
-            return -1, -1, 0.0
-        t_len = len(target)
-        min_len = max(1, t_len - max(2, t_len // 3))
-        max_len = min(len(source) - min_index, t_len + max(3, t_len // 2))
-        best_start = -1
-        best_end = -1
-        best_score = 0.0
-        search_limit = min(len(source), min_index + 1500)
-        for start in range(min_index, search_limit):
-            local_max_len = min(max_len, len(source) - start)
-            for w_len in range(min_len, local_max_len + 1):
-                end = start + w_len
-                cand = source[start:end]
-                score = difflib.SequenceMatcher(None, target, cand).ratio()
-                if score > best_score:
-                    best_score = score
-                    best_start = start
-                    best_end = end
-        return best_start, best_end, best_score
-
     async def align_scene_durations(self, task_id: str, alignment_segments: list[dict[str, Any]]) -> dict[str, Any]:
-        scenes_data = read_json(self.fm.clapperboard_scenes_file(task_id))
+        scenes_data = self._safe_read_json(self.fm.clapperboard_scenes_file(task_id), {"scenes": []})
         scenes = scenes_data.get("scenes", [])
         if not scenes:
             payload = {"task_id": task_id, "items": []}
@@ -915,7 +900,7 @@ class ClapperboardOrchestratorService:
                         best_end = cursor
                         best_score = -1.0
                         agg = ""
-                        target = scene_norm[:420]
+                        target = scene_norm[:SCENE_TEXT_TRUNCATE_LEN]
                         for end_idx in range(cursor, min(total - 1, cursor + 14, max_end) + 1):
                             seg_norm = self._normalize(
                                 str(
@@ -926,7 +911,7 @@ class ClapperboardOrchestratorService:
                             )
                             if seg_norm:
                                 agg += seg_norm
-                            comp = agg[:420]
+                            comp = agg[:SCENE_TEXT_TRUNCATE_LEN]
                             if not target or not comp:
                                 combined = 0.0
                             else:
@@ -995,9 +980,9 @@ class ClapperboardOrchestratorService:
         return payload
 
     async def generate_scene_videos(self, task_id: str) -> dict[str, Any]:
-        align = read_json(self.fm.clapperboard_alignment_file(task_id))
-        image_data = read_json(self.fm.clapperboard_images_file(task_id))
-        video_prompt_data = read_json(self.fm.clapperboard_video_prompts_file(task_id)) if self.fm.clapperboard_video_prompts_file(task_id).exists() else {"items": []}
+        align = self._safe_read_json(self.fm.clapperboard_alignment_file(task_id), {"items": []})
+        image_data = self._safe_read_json(self.fm.clapperboard_images_file(task_id), {"items": []})
+        video_prompt_data = self._safe_read_json(self.fm.clapperboard_video_prompts_file(task_id), {"items": []})
         image_by_scene = {str(i.get("scene_id")): i for i in image_data.get("items", [])}
         video_prompt_by_scene = {str(i.get("scene_id")): i for i in video_prompt_data.get("items", [])}
         cb_cfg = read_json(self.fm.clapperboard_config_file(task_id)) if self.fm.clapperboard_config_file(task_id).exists() else {}
@@ -1133,24 +1118,24 @@ class ClapperboardOrchestratorService:
 
     def get_bundle(self, task_id: str) -> dict[str, Any]:
         return {
-            "config": read_json(self.fm.clapperboard_config_file(task_id)) if self.fm.clapperboard_config_file(task_id).exists() else {},
-            "status": read_json(self.fm.clapperboard_status_file(task_id)) if self.fm.clapperboard_status_file(task_id).exists() else {},
-            "scenes": read_json(self.fm.clapperboard_scenes_file(task_id)) if self.fm.clapperboard_scenes_file(task_id).exists() else {},
-            "scene_prompts": read_json(self.fm.clapperboard_prompts_file(task_id)) if self.fm.clapperboard_prompts_file(task_id).exists() else {},
-            "scene_video_prompts": read_json(self.fm.clapperboard_video_prompts_file(task_id)) if self.fm.clapperboard_video_prompts_file(task_id).exists() else {},
-            "scene_alignment": read_json(self.fm.clapperboard_alignment_file(task_id)) if self.fm.clapperboard_alignment_file(task_id).exists() else {},
-            "scene_images": read_json(self.fm.clapperboard_images_file(task_id)) if self.fm.clapperboard_images_file(task_id).exists() else {},
-            "scene_videos": read_json(self.fm.clapperboard_videos_file(task_id)) if self.fm.clapperboard_videos_file(task_id).exists() else {},
-            "cover": read_json(self.fm.clapperboard_cover_file(task_id)) if self.fm.clapperboard_cover_file(task_id).exists() else {},
-            "manifest": read_json(self.fm.clapperboard_manifest_file(task_id)) if self.fm.clapperboard_manifest_file(task_id).exists() else {},
+            "config": self._safe_read_json(self.fm.clapperboard_config_file(task_id)),
+            "status": self._safe_read_json(self.fm.clapperboard_status_file(task_id)),
+            "scenes": self._safe_read_json(self.fm.clapperboard_scenes_file(task_id)),
+            "scene_prompts": self._safe_read_json(self.fm.clapperboard_prompts_file(task_id)),
+            "scene_video_prompts": self._safe_read_json(self.fm.clapperboard_video_prompts_file(task_id)),
+            "scene_alignment": self._safe_read_json(self.fm.clapperboard_alignment_file(task_id)),
+            "scene_images": self._safe_read_json(self.fm.clapperboard_images_file(task_id)),
+            "scene_videos": self._safe_read_json(self.fm.clapperboard_videos_file(task_id)),
+            "cover": self._safe_read_json(self.fm.clapperboard_cover_file(task_id)),
+            "manifest": self._safe_read_json(self.fm.clapperboard_manifest_file(task_id)),
         }
 
     async def regenerate_scene_image(self, task_id: str, scene_id: str) -> dict[str, Any]:
-        images = read_json(self.fm.clapperboard_images_file(task_id)) if self.fm.clapperboard_images_file(task_id).exists() else {"items": []}
-        cb_cfg = read_json(self.fm.clapperboard_config_file(task_id)) if self.fm.clapperboard_config_file(task_id).exists() else {}
+        images = self._safe_read_json(self.fm.clapperboard_images_file(task_id), {"items": []})
+        cb_cfg = self._safe_read_json(self.fm.clapperboard_config_file(task_id))
         image_model = self._resolve_image_model(cb_cfg)
         image_size = self._image_size(cb_cfg)
-        prompts_data = read_json(self.fm.clapperboard_prompts_file(task_id)) if self.fm.clapperboard_prompts_file(task_id).exists() else {"items": []}
+        prompts_data = self._safe_read_json(self.fm.clapperboard_prompts_file(task_id), {"items": []})
         prompt_by_scene = {str(x.get("scene_id")): x for x in prompts_data.get("items", [])}
         items = images.get("items", [])
         target = next((x for x in items if str(x.get("scene_id")) == scene_id), None)
@@ -1177,20 +1162,20 @@ class ClapperboardOrchestratorService:
         return target
 
     async def regenerate_scene_video(self, task_id: str, scene_id: str) -> dict[str, Any]:
-        align = read_json(self.fm.clapperboard_alignment_file(task_id)) if self.fm.clapperboard_alignment_file(task_id).exists() else {"items": []}
+        align = self._safe_read_json(self.fm.clapperboard_alignment_file(task_id), {"items": []})
         scene = next((x for x in align.get("items", []) if str(x.get("scene_id")) == scene_id), None)
         if scene is None:
             raise FileNotFoundError(f"scene alignment not found: {scene_id}")
 
-        images = read_json(self.fm.clapperboard_images_file(task_id)) if self.fm.clapperboard_images_file(task_id).exists() else {"items": []}
+        images = self._safe_read_json(self.fm.clapperboard_images_file(task_id), {"items": []})
         image = next((x for x in images.get("items", []) if str(x.get("scene_id")) == scene_id), None)
         image_path = Path((image or {}).get("image_path", ""))
-        video_prompts = read_json(self.fm.clapperboard_video_prompts_file(task_id)) if self.fm.clapperboard_video_prompts_file(task_id).exists() else {"items": []}
+        video_prompts = self._safe_read_json(self.fm.clapperboard_video_prompts_file(task_id), {"items": []})
         video_prompt_by_scene = {str(x.get("scene_id")): x for x in video_prompts.get("items", [])}
-        cb_cfg = read_json(self.fm.clapperboard_config_file(task_id)) if self.fm.clapperboard_config_file(task_id).exists() else {}
+        cb_cfg = self._safe_read_json(self.fm.clapperboard_config_file(task_id))
         video_model = self._resolve_video_model(cb_cfg)
 
-        videos = read_json(self.fm.clapperboard_videos_file(task_id)) if self.fm.clapperboard_videos_file(task_id).exists() else {"items": []}
+        videos = self._safe_read_json(self.fm.clapperboard_videos_file(task_id), {"items": []})
         video_items = videos.get("items", [])
         target = next((x for x in video_items if str(x.get("scene_id")) == scene_id), None)
         if target is None:
@@ -1257,9 +1242,9 @@ class ClapperboardOrchestratorService:
         return target
 
     async def regenerate_cover(self, task_id: str) -> dict[str, Any]:
-        scenes = read_json(self.fm.clapperboard_scenes_file(task_id)) if self.fm.clapperboard_scenes_file(task_id).exists() else {"scenes": []}
-        config = read_json(self.fm.clapperboard_config_file(task_id)) if self.fm.clapperboard_config_file(task_id).exists() else {"enable_cover": True}
-        task_cfg = read_json(self.fm.config_file(task_id)) if self.fm.config_file(task_id).exists() else {}
+        scenes = self._safe_read_json(self.fm.clapperboard_scenes_file(task_id), {"scenes": []})
+        config = self._safe_read_json(self.fm.clapperboard_config_file(task_id), {"enable_cover": True})
+        task_cfg = self._safe_read_json(self.fm.config_file(task_id))
         payload = self._build_cover(task_id, task_cfg.get("script", ""), scenes.get("scenes", []), bool(config.get("enable_cover", True)))
         self._write_manifest(task_id)
         return payload
@@ -1267,12 +1252,24 @@ class ClapperboardOrchestratorService:
     def get_pip_tracks(self, task_id: str, fps: int) -> list[dict[str, Any]]:
         align = read_json(self.fm.clapperboard_alignment_file(task_id)) if self.fm.clapperboard_alignment_file(task_id).exists() else {"items": []}
         images = read_json(self.fm.clapperboard_images_file(task_id)) if self.fm.clapperboard_images_file(task_id).exists() else {"items": []}
+        videos = read_json(self.fm.clapperboard_videos_file(task_id)) if self.fm.clapperboard_videos_file(task_id).exists() else {"items": []}
+        cb_cfg = self._safe_read_json(self.fm.clapperboard_config_file(task_id))
+        pip_mode = str(cb_cfg.get("pip_mode", "pip"))
         image_by_scene = {str(v.get("scene_id")): v for v in images.get("items", [])}
+        video_by_scene = {str(v.get("scene_id")): v for v in videos.get("items", [])}
 
         out: list[dict[str, Any]] = []
         for item in align.get("items", []):
             scene_id = str(item.get("scene_id", ""))
-            src = (image_by_scene.get(scene_id) or {}).get("image_path", "")
+            image_src = str((image_by_scene.get(scene_id) or {}).get("image_path", ""))
+            video_src = str((video_by_scene.get(scene_id) or {}).get("video_path", ""))
+
+            track_type = "image_pip"
+            src = image_src
+            if pip_mode != "image" and video_src and Path(video_src).exists():
+                track_type = "video_pip"
+                src = video_src
+
             if not src:
                 continue
             start_ms = self._safe_float(item.get("start_time", 0.0))
@@ -1280,16 +1277,20 @@ class ClapperboardOrchestratorService:
             if end_ms < start_ms:
                 end_ms = start_ms
             duration_ms = max(200.0, end_ms - start_ms)
+            # In image mode, cap duration at 5 seconds
+            if track_type == "image_pip" and pip_mode == "image":
+                duration_ms = min(duration_ms, MAX_IMAGE_MODE_DURATION_MS)
             start_frame = int(round(start_ms * fps / 1000.0))
             duration_frames = max(1, int(round(duration_ms * fps / 1000.0)))
             out.append(
                 {
                     "id": f"pip_{scene_id}",
-                    "type": "image_pip",
+                    "type": track_type,
                     "src": src,
                     "start_frame": start_frame,
                     "duration_frames": duration_frames,
                     "scene_id": scene_id,
+                    "pip_mode": pip_mode,
                 }
             )
         return out

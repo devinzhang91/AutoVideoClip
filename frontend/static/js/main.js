@@ -34,6 +34,7 @@ function getElements() {
     clapperboardOptions: document.getElementById("clapperboardOptions"),
     clapperPromptStyle: document.getElementById("clapperPromptStyle"),
     clapperImageOnly: document.getElementById("clapperImageOnly"),
+    clapperImageMode: document.getElementById("clapperImageMode"),
     clapperImageModel: document.getElementById("clapperImageModel"),
     clapperVideoModel: document.getElementById("clapperVideoModel"),
     pauseThreshold: document.getElementById("pauseThreshold"),
@@ -441,6 +442,7 @@ function initEventHandlers(els) {
       pip_scale: 0.24,
       pip_margin_right: 48,
       pip_margin_bottom: 48,
+      pip_mode: els.clapperImageMode?.checked ? "image" : "pip",
     };
     
     if (!files.length) { alert("请上传视频文件"); return; }
@@ -503,6 +505,7 @@ function initEventHandlers(els) {
         pip_scale: 0.24,
         pip_margin_right: 48,
         pip_margin_bottom: 48,
+        pip_mode: els.clapperImageMode?.checked ? "image" : "pip",
       };
       
       if (!files.length) { alert("请上传视频文件"); return; }

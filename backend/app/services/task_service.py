@@ -26,12 +26,16 @@ from app.services.ffmpeg_pipeline_service import FFmpegPipelineService
 from app.services.clapperboard_orchestrator_service import ClapperboardOrchestratorService
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import read_json, write_json
+from app.utils.text_utils import utc_now_iso
 from app.utils.prompt_builder import build_prompt
 from app.services.task_manager import task_manager
 from contextlib import contextmanager
 
 
 logger = logging.getLogger(__name__)
+
+# Constants
+MAX_IMAGE_MODE_DURATION_MS = 5000  # 5 seconds max for image mode
 
 
 # Workflow 步骤定义
@@ -173,7 +177,7 @@ class TaskService:
         logger.info("[TaskService] LLM correction max concurrency=%d", self._llm_correction_concurrency)
 
     def _now(self) -> str:
-        return datetime.now(tz=timezone.utc).isoformat()
+        return utc_now_iso()
 
     def _update_status(self, task_id: str, step: str, progress: int, status: str, message: str | None = None) -> None:
         write_json(
@@ -636,51 +640,32 @@ class TaskService:
             safety_margin = float(config.get("safety_margin", 0.1))
             pause_threshold_ms = pause_threshold * 1000.0  # 转换为毫秒
             safety_margin_ms = safety_margin * 1000.0      # 转换为毫秒
-            
-            if enable_chapters:
-                step_logger.start_step("chapter_merge")
-                self._update_status(task_id, "chapter_merge", 70, "processing")
-                
-                padding_ms = int(self.system_config.get("clip_merge", {}).get("padding_ms", 100))
-                clipping_data = merge_clips_by_chapter(
-                    updated_alignment_segments,
-                    padding_ms=padding_ms,
-                    pause_threshold_ms=pause_threshold_ms,
-                    safety_margin_ms=safety_margin_ms,
-                )
-                
-                # Add chapters info to clipping_data
-                clipping_data["chapters"] = chapters_data.get("chapters", [])
-                clipping_data["final_script"] = correction_data.get("corrected_script", script)
-                clipping_data["task_id"] = task_id
-                
-                write_json(self.fm.clipping_file(task_id), clipping_data)
-                step_logger.end_step(f"生成={len(clipping_data.get('clips', []))} 片段, 删除={len(clipping_data.get('removed_content', []))} 内容, 停顿阈值={pause_threshold}s, 安全时间={safety_margin}s")
-                clip_msg = f"片段数={len(clipping_data.get('clips', []))}, 删除={len(clipping_data.get('removed_content', []))}, 停顿阈值={pause_threshold}s, 安全时间={safety_margin}s"
-                self._update_status(task_id, "chapter_merge", 78, "completed", message=clip_msg)
-            else:
-                # 不启用章节时，使用简单合并（不按章节分割）
-                step_logger.start_step("clip_merge")
-                self._update_status(task_id, "chapter_merge", 70, "processing", message="简单合并片段...")
-                
-                padding_ms = int(self.system_config.get("clip_merge", {}).get("padding_ms", 100))
-                # 使用原始的merge_clips_by_chapter，但所有segment的chapter_index都是0（默认值）
-                clipping_data = merge_clips_by_chapter(
-                    updated_alignment_segments,
-                    padding_ms=padding_ms,
-                    pause_threshold_ms=pause_threshold_ms,
-                    safety_margin_ms=safety_margin_ms,
-                )
-                
-                # 不添加chapters信息
-                clipping_data["chapters"] = []
-                clipping_data["final_script"] = correction_data.get("corrected_script", script)
-                clipping_data["task_id"] = task_id
-                
-                write_json(self.fm.clipping_file(task_id), clipping_data)
-                step_logger.end_step(f"生成={len(clipping_data.get('clips', []))} 片段, 删除={len(clipping_data.get('removed_content', []))} 内容, 停顿阈值={pause_threshold}s, 安全时间={safety_margin}s")
-                clip_msg = f"片段数={len(clipping_data.get('clips', []))}, 删除={len(clipping_data.get('removed_content', []))}, 停顿阈值={pause_threshold}s, 安全时间={safety_margin}s"
-                self._update_status(task_id, "chapter_merge", 78, "completed", message=clip_msg)
+
+            # 执行片段合并
+            step_key = "chapter_merge" if enable_chapters else "clip_merge"
+            step_logger.start_step(step_key)
+            self._update_status(task_id, step_key, 70, "processing",
+                               message="章节合并中..." if enable_chapters else "简单合并片段...")
+
+            padding_ms = int(self.system_config.get("clip_merge", {}).get("padding_ms", 100))
+            clipping_data = merge_clips_by_chapter(
+                updated_alignment_segments,
+                padding_ms=padding_ms,
+                pause_threshold_ms=pause_threshold_ms,
+                safety_margin_ms=safety_margin_ms,
+            )
+
+            # Add chapters info if enabled
+            clipping_data["chapters"] = chapters_data.get("chapters", []) if enable_chapters else []
+            clipping_data["final_script"] = correction_data.get("corrected_script", script)
+            clipping_data["task_id"] = task_id
+
+            write_json(self.fm.clipping_file(task_id), clipping_data)
+            clip_count = len(clipping_data.get('clips', []))
+            removed_count = len(clipping_data.get('removed_content', []))
+            step_logger.end_step(f"生成={clip_count} 片段, 删除={removed_count} 内容, 停顿阈值={pause_threshold}s, 安全时间={safety_margin}s")
+            clip_msg = f"片段数={clip_count}, 删除={removed_count}, 停顿阈值={pause_threshold}s, 安全时间={safety_margin}s"
+            self._update_status(task_id, step_key, 78, "completed", message=clip_msg)
 
             # 检查是否需要停止
             task_manager.check_stop()
@@ -757,7 +742,11 @@ class TaskService:
             self._update_status(task_id, "build_remotion", 85, "processing")
             # Get alignment segments for sentence timing lookup
             alignment_segments = alignment_data.get("segments", [])
-            pip_tracks = self.clapperboard_orchestrator.get_pip_tracks(task_id, int(self.system_config.get("video", {}).get("default_fps", 30))) if clapperboard_enabled else []
+            pip_tracks = self._build_clapperboard_pip_tracks(
+                task_id,
+                int(self.system_config.get("video", {}).get("default_fps", 30)),
+                clips,
+            ) if clapperboard_enabled else []
             # 如果不启用章节，传递空的chapters数据
             remotion_chapters_data = chapters_data if enable_chapters else {"total_chapters": 0, "chapters": [], "sentence_marks": []}
             remotion_input = self._build_remotion_input(task_id, clips, subtitle_tracks, remotion_chapters_data, videos, alignment_segments, pip_tracks, clapperboard_cfg)
@@ -779,12 +768,6 @@ class TaskService:
             # 注意：首次启动预览时会自动安装
 
             render_output = {}
-            # 自动渲染已禁用，等待用户在前端确认后手动触发
-            # if self.system_config.get("remotion", {}).get("enabled", False):
-            #     logger.info("task[%s] remotion_render: start", task_id)
-            #     self._update_status(task_id, "remotion_render", 98, "processing")
-            #     render_output = await self.remotion_service.render(remotion_input)
-            #     logger.info("task[%s] remotion_render: done", task_id)
 
             result = {
                 "task_id": task_id,
@@ -953,15 +936,16 @@ class TaskService:
         }
 
     def get_status(self, task_id: str) -> dict[str, Any]:
-        return read_json(self.fm.status_file(task_id))
+        return self._read_if_exists(self.fm.status_file(task_id))
 
     def get_result(self, task_id: str) -> dict[str, Any]:
         return read_json(self.fm.task_dir(task_id) / "result.json")
 
     def _read_if_exists(self, path: Path) -> dict[str, Any]:
-        if not path.exists():
+        try:
+            return read_json(path)
+        except Exception:
             return {}
-        return read_json(path)
 
     def get_artifacts(self, task_id: str) -> dict[str, Any]:
         task_dir = self.fm.task_dir(task_id)
@@ -1013,9 +997,29 @@ class TaskService:
         
         if not remotion_input:
             raise FileNotFoundError("remotion_input.json not found, process task first")
+
+        # 预览前刷新 clapperboard 轨道，避免“中间结果已生成但预览轨道仍是旧数据”。
+        composition = remotion_input.get("composition", {}) if isinstance(remotion_input, dict) else {}
+        fps = int(composition.get("fps", 30) or 30)
+        clipping_data = self._read_if_exists(self.fm.clipping_file(task_id))
+        clips = clipping_data.get("clips", []) if isinstance(clipping_data, dict) else []
+        refreshed_pip_tracks = self._build_clapperboard_pip_tracks(task_id, fps, clips)
+
+        tracks = remotion_input.setdefault("tracks", {})
+        current_pip_tracks = tracks.get("video_pip", [])
+        pip_tracks_changed = refreshed_pip_tracks != current_pip_tracks
+        if pip_tracks_changed:
+            tracks["video_pip"] = refreshed_pip_tracks
+            write_json(self.fm.remotion_file(task_id), remotion_input)
+            logger.info(
+                "[get_preview_info] Refreshed clapperboard PiP tracks: task=%s old=%d new=%d",
+                task_id,
+                len(current_pip_tracks) if isinstance(current_pip_tracks, list) else 0,
+                len(refreshed_pip_tracks),
+            )
         
         # 检查项目是否存在
-        if not project_dir.exists():
+        if not project_dir.exists() or pip_tracks_changed:
             # 自动生成项目
             logger.info("[get_preview_info] Generating project for task: %s", task_id)
             project_dir = self.remotion_generator.generate_project(task_id, remotion_input)
@@ -1097,7 +1101,7 @@ class TaskService:
                 "subtitle_tracks": subtitle_tracks,
                 "chapters": [],
                 "sub_chapters": [],
-                "reference_clips": self._build_clapperboard_reference_clips(task_id),
+                "reference_clips": self._build_clapperboard_reference_clips(task_id, clips),
                 "videos": config_data.get("videos", []),
                 "script": config_data.get("script", ""),
                 "enable_chapters": False,
@@ -1108,36 +1112,515 @@ class TaskService:
             "subtitle_tracks": subtitle_tracks,
             "chapters": chapters_data.get("main_chapters", chapters_data.get("chapters", [])),
             "sub_chapters": chapters_data.get("sub_chapters", []),
-            "reference_clips": self._build_clapperboard_reference_clips(task_id),
+            "reference_clips": self._build_clapperboard_reference_clips(task_id, clips),
             "videos": config_data.get("videos", []),
             "script": config_data.get("script", ""),
             "enable_chapters": True,
         }
 
-    def _build_clapperboard_reference_clips(self, task_id: str) -> list[dict[str, Any]]:
-        align = self._read_if_exists(self.fm.clapperboard_alignment_file(task_id))
-        imgs = self._read_if_exists(self.fm.clapperboard_images_file(task_id))
-        img_by_scene = {str(v.get("scene_id")): v for v in imgs.get("items", [])}
-        out: list[dict[str, Any]] = []
-        for item in align.get("items", []) or []:
-            scene_id = str(item.get("scene_id", ""))
-            image = img_by_scene.get(scene_id)
-            if not image:
+    def _build_clip_timeline_segments(self, clips: list[dict[str, Any]]) -> list[dict[str, float | int]]:
+        """Build source->timeline mapping from merged clips in final render order."""
+        timeline_segments: list[dict[str, float | int]] = []
+        timeline_cursor_ms = 0.0
+
+        for clip in clips:
+            time_range = clip.get("time_range", {}) if isinstance(clip, dict) else {}
+            video_index = int(clip.get("video_index", 0) or 0) if isinstance(clip, dict) else 0
+            src_start = float(time_range.get("start", 0.0) or 0.0)
+            src_end = float(time_range.get("end", src_start) or src_start)
+            if src_end <= src_start:
                 continue
+
+            duration = src_end - src_start
+            timeline_segments.append(
+                {
+                    "video_index": video_index,
+                    "source_start_ms": src_start,
+                    "source_end_ms": src_end,
+                    "timeline_start_ms": timeline_cursor_ms,
+                    "timeline_end_ms": timeline_cursor_ms + duration,
+                }
+            )
+            timeline_cursor_ms += duration
+
+        return timeline_segments
+
+    def _map_source_interval_to_timeline(
+        self,
+        *,
+        video_index: int,
+        start_ms: float,
+        end_ms: float,
+        timeline_segments: list[dict[str, float | int]],
+    ) -> list[tuple[float, float]]:
+        if end_ms <= start_ms:
+            return []
+
+        mapped: list[tuple[float, float]] = []
+        for seg in timeline_segments:
+            if int(seg.get("video_index", 0)) != int(video_index):
+                continue
+
+            src_start = float(seg.get("source_start_ms", 0.0) or 0.0)
+            src_end = float(seg.get("source_end_ms", src_start) or src_start)
+            if src_end <= src_start:
+                continue
+
+            overlap_start = max(start_ms, src_start)
+            overlap_end = min(end_ms, src_end)
+            if overlap_end <= overlap_start:
+                continue
+
+            tl_start = float(seg.get("timeline_start_ms", 0.0) or 0.0)
+            mapped_start = tl_start + (overlap_start - src_start)
+            mapped_end = tl_start + (overlap_end - src_start)
+            if mapped_end > mapped_start:
+                mapped.append((mapped_start, mapped_end))
+
+        mapped.sort(key=lambda x: x[0])
+        merged: list[tuple[float, float]] = []
+        for start, end in mapped:
+            if not merged or start > merged[-1][1]:
+                merged.append((start, end))
+            else:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        return merged
+
+    def _map_source_point_to_timeline_nearest(
+        self,
+        *,
+        video_index: int,
+        source_ms: float,
+        timeline_segments: list[dict[str, float | int]],
+    ) -> float | None:
+        """Map a source timestamp to nearest kept timeline position for the same source video."""
+        best_pos: float | None = None
+        best_dist: float | None = None
+
+        for seg in timeline_segments:
+            if int(seg.get("video_index", 0) or 0) != int(video_index):
+                continue
+
+            src_start = float(seg.get("source_start_ms", 0.0) or 0.0)
+            src_end = float(seg.get("source_end_ms", src_start) or src_start)
+            tl_start = float(seg.get("timeline_start_ms", 0.0) or 0.0)
+            tl_end = float(seg.get("timeline_end_ms", tl_start) or tl_start)
+            if src_end <= src_start or tl_end <= tl_start:
+                continue
+
+            if src_start <= source_ms <= src_end:
+                pos = tl_start + (source_ms - src_start)
+                dist = 0.0
+            elif source_ms < src_start:
+                pos = tl_start
+                dist = src_start - source_ms
+            else:
+                pos = tl_end
+                dist = source_ms - src_end
+
+            if best_dist is None or dist < best_dist:
+                best_dist = dist
+                best_pos = pos
+
+        return best_pos
+
+    def _extract_scene_timeline_spans(
+        self,
+        scene_item: dict[str, Any],
+        timeline_segments: list[dict[str, float | int]],
+    ) -> list[tuple[float, float]]:
+        subtitles = scene_item.get("aligned_asr_subtitles", []) if isinstance(scene_item, dict) else []
+        source_intervals: list[tuple[int, float, float]] = []
+
+        for sub in subtitles:
+            if not isinstance(sub, dict):
+                continue
+            video_index = int(sub.get("video_index", 0) or 0)
+            start_ms = float(sub.get("start_time", 0.0) or 0.0)
+            end_ms = float(sub.get("end_time", start_ms) or start_ms)
+            if end_ms > start_ms:
+                source_intervals.append((video_index, start_ms, end_ms))
+
+        if not source_intervals:
+            fallback_start = float(scene_item.get("start_time", 0.0) or 0.0)
+            fallback_end = float(scene_item.get("end_time", fallback_start) or fallback_start)
+            if fallback_end > fallback_start:
+                fallback_video_index = 0
+                if subtitles and isinstance(subtitles[0], dict):
+                    fallback_video_index = int(subtitles[0].get("video_index", 0) or 0)
+                source_intervals.append((fallback_video_index, fallback_start, fallback_end))
+
+        if not source_intervals:
+            return []
+
+        # 按 AI 剪辑后的 clip 边界对齐：只保留与 scene 有重叠的 clip 完整时间窗。
+        clip_windows: list[tuple[float, float]] = []
+        seen: set[tuple[float, float]] = set()
+        for seg in timeline_segments:
+            seg_video = int(seg.get("video_index", 0) or 0)
+            src_start = float(seg.get("source_start_ms", 0.0) or 0.0)
+            src_end = float(seg.get("source_end_ms", src_start) or src_start)
+            if src_end <= src_start:
+                continue
+
+            overlaps = False
+            for video_index, start_ms, end_ms in source_intervals:
+                if seg_video != video_index:
+                    continue
+                if min(src_end, end_ms) > max(src_start, start_ms):
+                    overlaps = True
+                    break
+
+            if not overlaps:
+                continue
+
+            tl_start = float(seg.get("timeline_start_ms", 0.0) or 0.0)
+            tl_end = float(seg.get("timeline_end_ms", tl_start) or tl_start)
+            key = (tl_start, tl_end)
+            if tl_end > tl_start and key not in seen:
+                seen.add(key)
+                clip_windows.append(key)
+
+        clip_windows.sort(key=lambda x: x[0])
+        return clip_windows
+
+    def _scene_anchor_start_timeline_ms(
+        self,
+        scene_item: dict[str, Any],
+        timeline_segments: list[dict[str, float | int]],
+    ) -> float | None:
+        """Find scene start anchor by the first aligned ASR subtitle start time."""
+        subtitles = scene_item.get("aligned_asr_subtitles", []) if isinstance(scene_item, dict) else []
+        if not subtitles:
+            return None
+
+        first = subtitles[0]
+        if not isinstance(first, dict):
+            return None
+
+        video_index = int(first.get("video_index", 0) or 0)
+        start_ms = float(first.get("start_time", 0.0) or 0.0)
+        # Use a tiny non-zero window so mapping function can compute overlap reliably.
+        mapped = self._map_source_interval_to_timeline(
+            video_index=video_index,
+            start_ms=start_ms,
+            end_ms=start_ms + 1.0,
+            timeline_segments=timeline_segments,
+        )
+        if not mapped:
+            return None
+        return float(mapped[0][0])
+
+    def _assign_clip_windows_to_scenes(
+        self,
+        align_items: list[dict[str, Any]],
+        timeline_segments: list[dict[str, float | int]],
+    ) -> dict[str, list[tuple[float, float]]]:
+        """Assign each edited clip window to exactly one scene using source midpoint."""
+        scene_ranges: list[dict[str, Any]] = []
+        for item in align_items:
+            scene_id = str(item.get("scene_id", ""))
+            if not scene_id:
+                continue
+            subtitles = item.get("aligned_asr_subtitles", []) if isinstance(item, dict) else []
+            video_index = 0
+            if subtitles and isinstance(subtitles[0], dict):
+                video_index = int(subtitles[0].get("video_index", 0) or 0)
             start_ms = float(item.get("start_time", 0.0) or 0.0)
             end_ms = float(item.get("end_time", start_ms) or start_ms)
             if end_ms < start_ms:
                 end_ms = start_ms
+            scene_ranges.append(
+                {
+                    "scene_id": scene_id,
+                    "video_index": video_index,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                }
+            )
+
+        scene_ranges.sort(key=lambda x: (int(x.get("video_index", 0)), float(x.get("start_ms", 0.0))))
+        out: dict[str, list[tuple[float, float]]] = {str(x.get("scene_id")): [] for x in scene_ranges}
+
+        for seg in timeline_segments:
+            seg_video = int(seg.get("video_index", 0) or 0)
+            src_start = float(seg.get("source_start_ms", 0.0) or 0.0)
+            src_end = float(seg.get("source_end_ms", src_start) or src_start)
+            tl_start = float(seg.get("timeline_start_ms", 0.0) or 0.0)
+            tl_end = float(seg.get("timeline_end_ms", tl_start) or tl_start)
+            if src_end <= src_start or tl_end <= tl_start:
+                continue
+
+            mid = (src_start + src_end) / 2.0
+            candidates = [r for r in scene_ranges if int(r.get("video_index", 0)) == seg_video]
+            if not candidates:
+                continue
+
+            chosen = None
+            for rng in candidates:
+                if float(rng.get("start_ms", 0.0)) <= mid <= float(rng.get("end_ms", 0.0)):
+                    chosen = rng
+                    break
+
+            if chosen is None:
+                chosen = min(
+                    candidates,
+                    key=lambda r: min(
+                        abs(mid - float(r.get("start_ms", 0.0))),
+                        abs(mid - float(r.get("end_ms", 0.0))),
+                    ),
+                )
+
+            scene_id = str(chosen.get("scene_id", ""))
+            if scene_id:
+                out.setdefault(scene_id, []).append((tl_start, tl_end))
+
+        for scene_id, spans in out.items():
+            spans.sort(key=lambda x: x[0])
+            merged: list[tuple[float, float]] = []
+            for start_ms, end_ms in spans:
+                if not merged or start_ms > merged[-1][1]:
+                    merged.append((start_ms, end_ms))
+                else:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end_ms))
+            out[scene_id] = merged
+
+        return out
+
+    def _build_scene_display_windows(
+        self,
+        align_items: list[dict[str, Any]],
+        timeline_segments: list[dict[str, float | int]],
+    ) -> list[dict[str, Any]]:
+        """Build one display window per scene and snap end to next scene start."""
+        windows: list[dict[str, Any]] = []
+        for order, item in enumerate(align_items, start=1):
+            scene_id = str(item.get("scene_id", ""))
+            if not scene_id:
+                continue
+
+            # 每个 scene 独立映射到时间线，避免“一个 clip 只归属一个 scene”导致素材丢失。
+            spans = self._extract_scene_timeline_spans(item, timeline_segments)
+            if not spans:
+                subtitles = item.get("aligned_asr_subtitles", []) if isinstance(item, dict) else []
+                fallback_video_index = 0
+                if subtitles and isinstance(subtitles[0], dict):
+                    fallback_video_index = int(subtitles[0].get("video_index", 0) or 0)
+
+                src_start = float(item.get("start_time", 0.0) or 0.0)
+                src_end = float(item.get("end_time", src_start) or src_start)
+                if src_end <= src_start:
+                    src_end = src_start + 200.0
+
+                mapped_start = self._map_source_point_to_timeline_nearest(
+                    video_index=fallback_video_index,
+                    source_ms=src_start,
+                    timeline_segments=timeline_segments,
+                )
+                mapped_end = self._map_source_point_to_timeline_nearest(
+                    video_index=fallback_video_index,
+                    source_ms=src_end,
+                    timeline_segments=timeline_segments,
+                )
+
+                if mapped_start is None and mapped_end is None:
+                    continue
+                if mapped_start is None:
+                    mapped_start = float(mapped_end or 0.0)
+                if mapped_end is None:
+                    mapped_end = float(mapped_start)
+                if mapped_end <= mapped_start:
+                    mapped_end = mapped_start + 200.0
+
+                spans = [(float(mapped_start), float(mapped_end))]
+
+            anchor_start = self._scene_anchor_start_timeline_ms(item, timeline_segments)
+            if anchor_start is not None:
+                first_start, first_end = spans[0]
+                if first_start <= anchor_start < first_end:
+                    spans[0] = (anchor_start, first_end)
+
+            start_ms = float(spans[0][0])
+            end_ms = float(spans[-1][1])
+            if end_ms <= start_ms:
+                end_ms = start_ms + 200.0
+
+            windows.append(
+                {
+                    "scene_id": scene_id,
+                    "scene_index": int(item.get("index", order) or order),
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                }
+            )
+
+        # 按时间排序后，当前分镜结束时间对齐下一分镜起始时间，避免重叠。
+        windows.sort(key=lambda x: (float(x.get("start_ms", 0.0)), int(x.get("scene_index", 0))))
+        for i in range(len(windows) - 1):
+            cur = windows[i]
+            nxt = windows[i + 1]
+            cur_start = float(cur.get("start_ms", 0.0))
+            next_start = float(nxt.get("start_ms", cur_start))
+            if next_start <= cur_start:
+                cur["end_ms"] = cur_start + 1.0
+            else:
+                cur["end_ms"] = next_start
+
+        # 最后一段保持原始结束时间，同时兜底最小时长
+        for w in windows:
+            start_ms = float(w.get("start_ms", 0.0))
+            end_ms = float(w.get("end_ms", start_ms))
+            if end_ms <= start_ms:
+                end_ms = start_ms + 1.0
+            w["start_ms"] = start_ms
+            w["end_ms"] = end_ms
+            w["duration_ms"] = max(1.0, end_ms - start_ms)
+
+        return windows
+
+    def _build_clapperboard_pip_tracks(
+        self,
+        task_id: str,
+        fps: int,
+        clips: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        align = self._read_if_exists(self.fm.clapperboard_alignment_file(task_id))
+        imgs = self._read_if_exists(self.fm.clapperboard_images_file(task_id))
+        vids = self._read_if_exists(self.fm.clapperboard_videos_file(task_id))
+        cb_cfg = self._read_if_exists(self.fm.clapperboard_config_file(task_id))
+        pip_mode = str(cb_cfg.get("pip_mode", "pip"))
+        img_by_scene = {str(v.get("scene_id")): v for v in imgs.get("items", [])}
+        vid_by_scene = {str(v.get("scene_id")): v for v in vids.get("items", [])}
+        timeline_segments = self._build_clip_timeline_segments(clips)
+        if not timeline_segments:
+            return self.clapperboard_orchestrator.get_pip_tracks(task_id, fps)
+        windows = self._build_scene_display_windows(align.get("items", []) or [], timeline_segments)
+
+        out: list[dict[str, Any]] = []
+        for item in windows:
+            scene_id = str(item.get("scene_id", ""))
+            image = img_by_scene.get(scene_id)
+            video = vid_by_scene.get(scene_id)
+
+            media_type = "image_pip"
+            media_src = str((image or {}).get("image_path", ""))
+
+            # 非 image 模式优先使用已落盘视频；缺失时回退到分镜图。
+            if pip_mode != "image":
+                video_path = str((video or {}).get("video_path", ""))
+                if video_path and Path(video_path).exists():
+                    media_type = "video_pip"
+                    media_src = video_path
+
+            if not media_src:
+                continue
+
+            start_ms = float(item.get("start_ms", 0.0) or 0.0)
+            end_ms = float(item.get("end_ms", start_ms) or start_ms)
+            duration_ms = max(1.0, end_ms - start_ms)
+            # In image mode, cap duration at 5 seconds
+            if media_type == "image_pip" and pip_mode == "image":
+                duration_ms = min(duration_ms, MAX_IMAGE_MODE_DURATION_MS)
+            out.append(
+                {
+                    "id": f"pip_{scene_id}_01",
+                    "type": media_type,
+                    "src": media_src,
+                    "start_frame": int(round(start_ms * fps / 1000.0)),
+                    "duration_frames": max(1, int(round(duration_ms * fps / 1000.0))),
+                    "scene_id": scene_id,
+                    "pip_mode": pip_mode,
+                }
+            )
+
+        out.sort(key=lambda x: (int(x.get("start_frame", 0) or 0), str(x.get("scene_id", ""))))
+        return out
+
+    def _build_clapperboard_reference_clips(self, task_id: str, clips: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        align = self._read_if_exists(self.fm.clapperboard_alignment_file(task_id))
+        imgs = self._read_if_exists(self.fm.clapperboard_images_file(task_id))
+        vids = self._read_if_exists(self.fm.clapperboard_videos_file(task_id))
+        cb_cfg = self._read_if_exists(self.fm.clapperboard_config_file(task_id))
+        pip_mode = str(cb_cfg.get("pip_mode", "pip"))
+        img_by_scene = {str(v.get("scene_id")): v for v in imgs.get("items", [])}
+        vid_by_scene = {str(v.get("scene_id")): v for v in vids.get("items", [])}
+        clipping_data = self._read_if_exists(self.fm.clipping_file(task_id))
+        timeline_segments = self._build_clip_timeline_segments(clips if clips is not None else clipping_data.get("clips", []))
+        out: list[dict[str, Any]] = []
+
+        if not timeline_segments:
+            for item in align.get("items", []) or []:
+                scene_id = str(item.get("scene_id", ""))
+                image = img_by_scene.get(scene_id)
+                video = vid_by_scene.get(scene_id)
+                media_type = "image"
+                media_path = str((image or {}).get("image_path", ""))
+
+                if pip_mode != "image":
+                    candidate = str((video or {}).get("video_path", ""))
+                    if candidate and Path(candidate).exists():
+                        media_type = "video"
+                        media_path = candidate
+
+                if not media_path:
+                    continue
+                start_ms = float(item.get("start_time", 0.0) or 0.0)
+                end_ms = float(item.get("end_time", start_ms) or start_ms)
+                if end_ms < start_ms:
+                    end_ms = start_ms
+                duration_ms = max(200.0, end_ms - start_ms)
+                # In image mode, cap duration at 5 seconds
+                if media_type == "image" and pip_mode == "image":
+                    duration_ms = min(duration_ms, MAX_IMAGE_MODE_DURATION_MS)
+                out.append(
+                    {
+                        "scene_id": scene_id,
+                        "media_type": media_type,
+                        "media_path": media_path,
+                        "start_ms": start_ms,
+                        "end_ms": start_ms + duration_ms,
+                        "duration_ms": duration_ms,
+                    }
+                )
+            return out
+
+        windows = self._build_scene_display_windows(align.get("items", []) or [], timeline_segments)
+
+        for item in windows:
+            scene_id = str(item.get("scene_id", ""))
+            image = img_by_scene.get(scene_id)
+            video = vid_by_scene.get(scene_id)
+
+            media_type = "image"
+            media_path = str((image or {}).get("image_path", ""))
+
+            if pip_mode != "image":
+                candidate = str((video or {}).get("video_path", ""))
+                if candidate and Path(candidate).exists():
+                    media_type = "video"
+                    media_path = candidate
+
+            if not media_path:
+                continue
+
+            start_ms = float(item.get("start_ms", 0.0) or 0.0)
+            end_ms = float(item.get("end_ms", start_ms) or start_ms)
+            duration_ms = max(1.0, end_ms - start_ms)
+            # In image mode, cap duration at 5 seconds
+            if media_type == "image" and pip_mode == "image":
+                duration_ms = min(duration_ms, MAX_IMAGE_MODE_DURATION_MS)
             out.append(
                 {
                     "scene_id": scene_id,
-                    "media_type": "image",
-                    "media_path": image.get("image_path", ""),
+                    "scene_part": 1,
+                    "media_type": media_type,
+                    "media_path": media_path,
                     "start_ms": start_ms,
-                    "end_ms": end_ms,
-                    "duration_ms": max(200.0, end_ms - start_ms),
+                    "end_ms": start_ms + duration_ms,
+                    "duration_ms": duration_ms,
                 }
             )
+        out.sort(key=lambda x: (float(x.get("start_ms", 0.0) or 0.0), str(x.get("scene_id", ""))))
         return out
 
     def export_jianying_draft(self, task_id: str) -> dict[str, Any]:

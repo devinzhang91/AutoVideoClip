@@ -3,19 +3,16 @@ from __future__ import annotations
 import difflib
 import json
 import logging
-import re
 from typing import Any
 
 from app.config import load_prompt_template
 from app.services.llm_service import LLMService
 from app.utils.llm_json_compressor_v2 import compress_for_llm
 from app.utils.prompt_builder import build_prompt
+from app.utils.text_utils import normalize_text, safe_float
 
 
 logger = logging.getLogger(__name__)
-
-
-_PUNCT_RE = re.compile(r"[\s\u3000，。！？；：、,.!?;:'\"“”‘’()（）\[\]{}<>《》/\\\-—_~`|+*=^%$#@&]")
 
 
 class SubtitleAlignmentService:
@@ -27,15 +24,10 @@ class SubtitleAlignmentService:
         self.low_conf_threshold = float(align_cfg.get("low_conf_threshold", 0.72))
 
     def _normalize(self, text: str) -> str:
-        text = (text or "").lower()
-        text = _PUNCT_RE.sub("", text)
-        return text.strip()
+        return normalize_text(text)
 
     def _safe_float(self, value: Any, default: float = 0.0) -> float:
-        try:
-            return float(value)
-        except Exception:
-            return default
+        return safe_float(value, default)
 
     def _to_ms(self, value: Any, default: float = 0.0) -> float:
         """Ensure value is in milliseconds (input should already be in ms from ASR)."""

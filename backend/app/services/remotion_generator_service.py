@@ -569,6 +569,7 @@ export const VideoComposition: React.FC = () => {{
             clip_start_time = track.get("clip_start_time", 0)  # ms in original video
             clip_duration_frames = int(track.get("duration_frames", 0) or 0)
             clip_end_frame = clip_start_frame + clip_duration_frames if clip_duration_frames > 0 else None
+            clip_duration_ms = (clip_duration_frames * 1000.0 / fps) if clip_duration_frames > 0 else 0.0
             segments = track.get("segments", [])
             
             for seg in segments:
@@ -576,18 +577,30 @@ export const VideoComposition: React.FC = () => {{
                 if not text:
                     continue
                 
-                # Segment times are in original video time (ms)
+                # Segment times may be relative-to-clip or original-video absolute (legacy).
                 seg_start_in_original = seg.get("start_time", 0)  # ms
                 seg_end_in_original = seg.get("end_time", 0)      # ms
                 
-                # Calculate relative time within the clip
-                # seg_start_in_clip = seg_start_in_original - clip_start_time
-                # seg_end_in_clip = seg_end_in_original - clip_start_time
-                
                 # Convert to frames and preserve edge subtitles:
                 # start uses floor, end uses ceil; then clamp within clip range.
-                rel_start_sec = (seg_start_in_original - clip_start_time) / 1000.0
-                rel_end_sec = (seg_end_in_original - clip_start_time) / 1000.0
+                seg_start_val = float(seg_start_in_original or 0.0)
+                seg_end_val = float(seg_end_in_original or 0.0)
+                if seg_end_val <= seg_start_val:
+                    continue
+
+                is_relative_time = (
+                    clip_duration_ms > 0
+                    and seg_start_val >= 0
+                    and seg_end_val >= 0
+                    and seg_end_val <= clip_duration_ms + 20.0
+                )
+                if is_relative_time:
+                    rel_start_sec = seg_start_val / 1000.0
+                    rel_end_sec = seg_end_val / 1000.0
+                else:
+                    rel_start_sec = (seg_start_val - clip_start_time) / 1000.0
+                    rel_end_sec = (seg_end_val - clip_start_time) / 1000.0
+
                 seg_start_frame = clip_start_frame + math.floor(rel_start_sec * fps)
                 seg_end_frame = clip_start_frame + math.ceil(rel_end_sec * fps)
 

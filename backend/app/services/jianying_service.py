@@ -9,7 +9,6 @@ import logging
 import os
 import shutil
 import sys
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +16,11 @@ from app.config import DATA_DIR
 from app.services.ffmpeg_service import _get_ffmpeg_paths, _get_ffmpeg_env
 
 logger = logging.getLogger(__name__)
+
+# Constants
+DEFAULT_VIDEO_WIDTH = 1920
+DEFAULT_VIDEO_HEIGHT = 1080
+TIME_TOLERANCE_MS = 1.0
 
 # 尝试导入 pyJianYingDraft
 try:
@@ -128,7 +132,7 @@ class JianyingService:
             
             # 创建草稿（16:9横屏，1920x1080 或根据原视频）
             # 获取第一个视频的分辨率
-            width, height = 1920, 1080
+            width, height = DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT
             if videos:
                 first_video = videos[0]
                 # 尝试从视频中获取分辨率
@@ -169,6 +173,8 @@ class JianyingService:
             
             # 记录每个章节对应的开始时间
             chapter_start_times: dict[int, int] = {}
+            # 主视频素材缓存：同一个原视频仅复制一次到 materials。
+            video_material_cache: dict[int, Any] = {}
             
             for idx, clip in enumerate(clips):
                 clip_id = clip.get("id", f"clip_{idx}")
@@ -193,21 +199,24 @@ class JianyingService:
                 if not video_path.exists():
                     logger.warning(f"[JianyingService] Video not found: {video_path}")
                     continue
-                
-                # 复制视频到 materials 文件夹
-                video_filename = f"clip_{idx:03d}.mp4"
-                local_video_path = os.path.join(materials_folder, video_filename)
-                shutil.copy2(video_path, local_video_path)
-                
-                # 创建视频素材
-                video_material = draft.VideoMaterial(local_video_path)
-                
-                # 修改路径为剪映可识别的路径
-                if self.jianying_draft_folder:
-                    jianying_video_path = os.path.join(
-                        self.jianying_draft_folder, draft_name, "materials", video_filename
-                    )
-                    video_material.path = jianying_video_path
+
+                # 复用同源素材，避免为每个 clip 复制一份完全相同的文件。
+                if video_index not in video_material_cache:
+                    suffix = video_path.suffix.lower() or ".mp4"
+                    video_filename = f"source_video_{video_index:03d}{suffix}"
+                    local_video_path = os.path.join(materials_folder, video_filename)
+                    if not os.path.exists(local_video_path):
+                        shutil.copy2(video_path, local_video_path)
+
+                    video_material = draft.VideoMaterial(local_video_path)
+                    if self.jianying_draft_folder:
+                        jianying_video_path = os.path.join(
+                            self.jianying_draft_folder, draft_name, "materials", video_filename
+                        )
+                        video_material.path = jianying_video_path
+                    video_material_cache[video_index] = video_material
+
+                video_material = video_material_cache[video_index]
                 
                 # 剪映素材时长单位是微秒，按源素材剩余时长裁剪，避免越界。
                 source_start_us = int(start_ms * 1000)
@@ -312,6 +321,13 @@ class JianyingService:
             key=lambda item: float(item.get("start_ms", 0.0) or 0.0),
         )
 
+        # pyJianYingDraft 对同轨道时间重叠非常敏感，做微秒级去重叠保护。
+        min_gap_us = 1000  # 1ms
+        last_end_us = -1
+
+        # 同一路径的参考素材仅复制一次，后续 segment 复用同一 material。
+        reference_material_cache: dict[str, Any] = {}
+
         for idx, ref in enumerate(ordered_refs):
             path = ref.get("media_path", "") or ref.get("video_path", "")
             if not path:
@@ -329,20 +345,43 @@ class JianyingService:
             if duration_ms <= 0:
                 continue
 
-            ext = src.suffix.lower() or ".png"
-            dst_name = f"ref_{idx:03d}{ext}"
-            dst_path = os.path.join(materials_folder, dst_name)
-            shutil.copy2(src, dst_path)
+            cache_key = str(src.resolve())
+            if cache_key not in reference_material_cache:
+                ext = src.suffix.lower() or ".png"
+                dst_name = f"ref_shared_{len(reference_material_cache):03d}{ext}"
+                dst_path = os.path.join(materials_folder, dst_name)
+                if not os.path.exists(dst_path):
+                    shutil.copy2(src, dst_path)
 
-            video_material = draft.VideoMaterial(dst_path)
-            if self.jianying_draft_folder:
-                jianying_video_path = os.path.join(
-                    self.jianying_draft_folder, draft_name, "materials", dst_name
-                )
-                video_material.path = jianying_video_path
+                video_material = draft.VideoMaterial(dst_path)
+                if self.jianying_draft_folder:
+                    jianying_video_path = os.path.join(
+                        self.jianying_draft_folder, draft_name, "materials", dst_name
+                    )
+                    video_material.path = jianying_video_path
+                reference_material_cache[cache_key] = video_material
+
+            video_material = reference_material_cache[cache_key]
 
             timeline_start_us = int(start_ms * 1000)
             timeline_duration_us = int(duration_ms * 1000)
+
+            # 防止由于浮点取整或窗口拼接造成的轻微重叠。
+            if timeline_start_us <= last_end_us:
+                shifted_start_us = last_end_us + min_gap_us
+                shrink = shifted_start_us - timeline_start_us
+                timeline_start_us = shifted_start_us
+                timeline_duration_us -= shrink
+
+            if timeline_duration_us <= min_gap_us:
+                logger.debug(
+                    "[JianyingService] Skip overlapped reference clip: scene=%s start_us=%d duration_us=%d",
+                    ref.get("scene_id", ""),
+                    timeline_start_us,
+                    timeline_duration_us,
+                )
+                continue
+
             source_duration_us = int(video_material.duration)
             source_use_us = min(source_duration_us, timeline_duration_us)
             if source_use_us <= 0:
@@ -354,6 +393,7 @@ class JianyingService:
                 source_timerange=draft.trange(0, source_use_us),
             )
             script_obj.add_segment(video_segment, track_name="video_reference")
+            last_end_us = timeline_start_us + timeline_duration_us
     
     def _add_subtitles(
         self,
@@ -373,7 +413,7 @@ class JianyingService:
         logger.info(f"[_add_subtitles] clip_start_time_us={clip_start_time_us}, clip_time_range=[{clip_start_ms}, {clip_end_ms}]")
         
         # 容差值（毫秒）- 用于处理浮点数精度问题
-        TIME_TOLERANCE_MS = 1.0
+        tolerance = TIME_TOLERANCE_MS
         
         # 过滤和排序字幕
         valid_segments = []
@@ -386,7 +426,7 @@ class JianyingService:
             seg_end_ms = float(seg.get("end_time", 0))
             
             # 只保留在片段时间范围内的字幕（使用容差值处理浮点数精度问题）
-            if seg_start_ms < clip_start_ms - TIME_TOLERANCE_MS or seg_end_ms > clip_end_ms + TIME_TOLERANCE_MS:
+            if seg_start_ms < clip_start_ms - tolerance or seg_end_ms > clip_end_ms + tolerance:
                 logger.debug(f"  Skip seg: start={seg_start_ms}, end={seg_end_ms}, text={text[:20]}...")
                 continue
             
@@ -685,18 +725,7 @@ class JianyingService:
         except Exception as e:
             logger.error(f"[JianyingService] Failed to get video resolution: {e}")
         
-        return 1920, 1080
-    
-    def _create_draft_zip(self, draft_path: str, zip_path: str, draft_name: str):
-        """创建草稿 zip 包"""
-        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in os.walk(draft_path):
-                for file in files:
-                    file_path = os.path.join(root, file)
-                    arcname = os.path.join(draft_name, os.path.relpath(file_path, draft_path))
-                    zipf.write(file_path, arcname)
-        
-        logger.debug(f"[JianyingService] Zip created: {zip_path}")
+        return DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT
 
 
 # 辅助函数
