@@ -21,7 +21,7 @@
       "video_model": "doubao-seedance-1-5-pro-251215",
       "image_generation_endpoint": "/images/generations",
       "video_generation_task_endpoint": "/contents/generations/tasks",
-      "timeout": 600,
+      "timeout": 1200,
       "max_tokens": 131072,
       "thinking": "disabled"
     },

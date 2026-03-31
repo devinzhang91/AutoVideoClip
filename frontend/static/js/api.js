@@ -2,7 +2,7 @@ const API_BASE = "http://localhost:5481";
 
 // ========== 任务 API ==========
 
-async function createTask(script, smartEditingStrategy = "none", vibeMode = false, enableChapters = true, pauseThreshold = 0.8, safetyMargin = 0.1, enableClapperboard = false, clapperboard = {}) {
+async function createTask(script, smartEditingStrategy = "none", vibeMode = false, enableChapters = true, pauseThreshold = 0.8, safetyMargin = 0.1, enableClapperboard = false, clapperboard = {}, cover = {}) {
   const resp = await fetch(`${API_BASE}/api/tasks/create`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -14,7 +14,8 @@ async function createTask(script, smartEditingStrategy = "none", vibeMode = fals
       pause_threshold: pauseThreshold,
       safety_margin: safetyMargin,
       enable_clapperboard: enableClapperboard,
-      clapperboard
+      clapperboard,
+      cover
     }),
   });
   if (!resp.ok) throw new Error(await resp.text());
@@ -34,6 +35,17 @@ async function uploadFiles(taskId, files) {
 
 async function processTask(taskId) {
   const resp = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/process`, { method: "POST" });
+  if (!resp.ok) throw new Error(await resp.text());
+  return resp.json();
+}
+
+async function uploadCoverPlate(taskId, file) {
+  const form = new FormData();
+  form.append("file", file);
+  const resp = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/cover/upload-plate`, {
+    method: "POST",
+    body: form,
+  });
   if (!resp.ok) throw new Error(await resp.text());
   return resp.json();
 }
@@ -66,14 +78,6 @@ async function regenerateClapperboardImage(taskId, sceneId) {
 
 async function regenerateClapperboardVideo(taskId, sceneId) {
   const resp = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/clapperboard/scenes/${encodeURIComponent(sceneId)}/regenerate-video`, {
-    method: "POST",
-  });
-  if (!resp.ok) throw new Error(await resp.text());
-  return resp.json();
-}
-
-async function regenerateClapperboardCover(taskId) {
-  const resp = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/clapperboard/cover/regenerate`, {
     method: "POST",
   });
   if (!resp.ok) throw new Error(await resp.text());
@@ -179,12 +183,6 @@ async function fetchAllConfigs() {
   return resp.json();
 }
 
-async function fetchConfig(configName) {
-  const resp = await fetch(`${API_BASE}/api/config/${configName}`);
-  if (!resp.ok) throw new Error("Failed to fetch config");
-  return resp.json();
-}
-
 async function saveConfig(configName, data) {
   const resp = await fetch(`${API_BASE}/api/config/${configName}`, {
     method: "POST",
@@ -220,9 +218,10 @@ async function fetchAutoPath(type) {
 export {
   API_BASE,
   createTask, uploadFiles, processTask, fetchStatus, fetchArtifacts,
-  fetchClapperboardStatus, regenerateClapperboardImage, regenerateClapperboardVideo, regenerateClapperboardCover,
+  uploadCoverPlate,
+  fetchClapperboardStatus, regenerateClapperboardImage, regenerateClapperboardVideo,
   fetchServiceStatus, stopService, clearService, restoreSession, clearOldData,
   fetchPreviewInfo, startPreview, renderVideo,
   exportJianyingDraft, exportFfmpegVideo, fetchExportStatus,
-  fetchAllConfigs, fetchConfig, saveConfig, fetchPrompt, savePrompt, fetchAutoPath
+  fetchAllConfigs, saveConfig, fetchPrompt, savePrompt, fetchAutoPath
 };

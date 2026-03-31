@@ -75,6 +75,8 @@ class JianyingService:
         script: str = "",
         sub_chapters: list[dict] | None = None,
         reference_clips: list[dict] | None = None,
+        scene_video_clips: list[dict] | None = None,
+        cover_info: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         生成剪映草稿到剪映草稿目录
@@ -156,16 +158,55 @@ class JianyingService:
             # 添加轨道
             # 主视频轨道（自带音频）
             script_obj.add_track(draft.TrackType.video, track_name="video", absolute_index=0)
-            # 参考视频轨道（clapperboard）
+            # 参考图片轨道（clapperboard 分镜图）
             script_obj.add_track(draft.TrackType.video, track_name="video_reference", absolute_index=1)
+            # 参考视频覆盖轨道（clapperboard 分镜视频，覆盖在图片之上）
+            script_obj.add_track(draft.TrackType.video, track_name="video_reference_scene_video", absolute_index=2)
             # 文本轨道（字幕）
-            script_obj.add_track(draft.TrackType.text, track_name="subtitles", absolute_index=2)
+            script_obj.add_track(draft.TrackType.text, track_name="subtitles", absolute_index=3)
             # 文本轨道（章节标题）
-            script_obj.add_track(draft.TrackType.text, track_name="chapters", absolute_index=3)
+            script_obj.add_track(draft.TrackType.text, track_name="chapters", absolute_index=4)
             
             # 处理每个片段
             current_time_us = 0  # 当前时间轴位置（微秒）
             SEC = draft.SEC  # 1秒 = 1000000微秒
+
+            # 独立封面首帧（默认30ms）插入到主轨道最前
+            cover_payload = cover_info or {}
+            cover_enabled = bool(cover_payload.get("enabled", False))
+            cover_completed = str(cover_payload.get("status", "")).lower() == "completed"
+            cover_path = str(cover_payload.get("cover_path", "") or "")
+            if cover_enabled and cover_completed and cover_path:
+                cover_file = Path(cover_path)
+                if cover_file.exists() and cover_file.is_file():
+                    try:
+                        cover_suffix = cover_file.suffix.lower() or ".png"
+                        cover_filename = f"cover_frame{cover_suffix}"
+                        local_cover_path = os.path.join(materials_folder, cover_filename)
+                        if not os.path.exists(local_cover_path):
+                            shutil.copy2(cover_file, local_cover_path)
+
+                        cover_material = draft.VideoMaterial(local_cover_path)
+                        if self.jianying_draft_folder:
+                            jianying_cover_path = os.path.join(
+                                self.jianying_draft_folder, draft_name, "materials", cover_filename
+                            )
+                            cover_material.path = jianying_cover_path
+
+                        try:
+                            frame_ms = int(cover_payload.get("frame_ms", 30) or 30)
+                        except (TypeError, ValueError):
+                            frame_ms = 30
+                        cover_duration_us = max(1000, frame_ms * 1000)
+
+                        cover_segment = draft.VideoSegment(
+                            cover_material,
+                            draft.trange(0, cover_duration_us),
+                        )
+                        script_obj.add_segment(cover_segment, track_name="video")
+                        current_time_us += cover_duration_us
+                    except Exception as cover_exc:
+                        logger.warning("[JianyingService] Failed to insert cover frame: %s", cover_exc)
             
             # 片段间隔（微秒）
             clip_gap_ms = float(self.config.get("clip_gap_ms", 0.0) or 0.0)
@@ -266,13 +307,23 @@ class JianyingService:
                 # 更新时间轴
                 current_time_us += video_duration_us + clip_gap_us
 
-            # 添加参考轨（可编辑的 clapperboard 分镜视频）
+            # 添加参考轨（clapperboard 分镜图片）
             if reference_clips:
                 self._add_reference_video_track(
                     script_obj=script_obj,
                     reference_clips=reference_clips,
                     materials_folder=materials_folder,
                     draft_name=draft_name,
+                    track_name="video_reference",
+                )
+            # 添加分镜视频覆盖轨（覆盖在图片之上）
+            if scene_video_clips:
+                self._add_reference_video_track(
+                    script_obj=script_obj,
+                    reference_clips=scene_video_clips,
+                    materials_folder=materials_folder,
+                    draft_name=draft_name,
+                    track_name="video_reference_scene_video",
                 )
             
             # 添加章节标题字幕
@@ -311,8 +362,9 @@ class JianyingService:
         reference_clips: list[dict],
         materials_folder: str,
         draft_name: str,
+        track_name: str = "video_reference",
     ) -> None:
-        """将 clapperboard 参考素材写入单独轨道（支持图片/视频）。"""
+        """将 clapperboard 参考素材写入指定轨道（支持图片/视频）。"""
         if not reference_clips:
             return
 
@@ -391,8 +443,9 @@ class JianyingService:
                 video_material,
                 draft.trange(timeline_start_us, timeline_duration_us),
                 source_timerange=draft.trange(0, source_use_us),
+                volume=0.0 if track_name == "video_reference_scene_video" else 1.0,
             )
-            script_obj.add_segment(video_segment, track_name="video_reference")
+            script_obj.add_segment(video_segment, track_name=track_name)
             last_end_us = timeline_start_us + timeline_duration_us
     
     def _add_subtitles(
@@ -442,22 +495,9 @@ class JianyingService:
         
         # 按开始时间排序
         valid_segments.sort(key=lambda x: x["start_ms"])
-        
-        # 合并重叠的字幕（取最早的）
-        merged_segments = []
-        for seg in valid_segments:
-            if not merged_segments:
-                merged_segments.append(seg)
-            else:
-                last = merged_segments[-1]
-                # 如果当前字幕与上一个重叠，则扩展上一个的结束时间
-                if seg["start_ms"] < last["end_ms"]:
-                    last["end_ms"] = max(last["end_ms"], seg["end_ms"])
-                    # 合并文本
-                    if seg["text"] not in last["text"]:
-                        last["text"] += " " + seg["text"]
-                else:
-                    merged_segments.append(seg)
+
+        # 合并重叠字幕，但禁止跨文本拼接成长句。
+        merged_segments = self._merge_subtitle_segments(valid_segments)
         
         # 添加字幕到轨道
         for i, seg in enumerate(merged_segments):
@@ -504,7 +544,57 @@ class JianyingService:
                 script_obj.add_segment(text_segment, track_name="subtitles")
             except Exception as e:
                 logger.warning(f"[JianyingService] Failed to add subtitle segment: {e}")
+
+    def _merge_subtitle_segments(self, segments: list[dict[str, float | str]]) -> list[dict[str, float | str]]:
+        """Merge overlap safely without concatenating unrelated subtitle texts."""
+        if not segments:
+            return []
+
+        ordered = sorted(segments, key=lambda x: float(x.get("start_ms", 0.0) or 0.0))
+        merged: list[dict[str, float | str]] = []
+
+        for raw in ordered:
+            seg = {
+                "text": str(raw.get("text", "")),
+                "start_ms": float(raw.get("start_ms", 0.0) or 0.0),
+                "end_ms": float(raw.get("end_ms", 0.0) or 0.0),
+            }
+            if seg["end_ms"] <= seg["start_ms"]:
                 continue
+
+            if not merged:
+                merged.append(seg)
+                continue
+
+            last = merged[-1]
+            last_end = float(last["end_ms"])
+            cur_start = float(seg["start_ms"])
+            cur_end = float(seg["end_ms"])
+
+            if cur_start < last_end:
+                # Same text overlap can be safely extended.
+                if str(seg["text"]) == str(last.get("text", "")):
+                    last["end_ms"] = max(last_end, cur_end)
+                    continue
+
+                # Keep both segments by trimming the later one to start at last_end.
+                adjusted_start = last_end
+                if cur_end <= adjusted_start:
+                    logger.debug(
+                        "[JianyingService] Drop fully overlapped subtitle: text=%s start=%s end=%s",
+                        seg["text"],
+                        cur_start,
+                        cur_end,
+                    )
+                    continue
+
+                seg["start_ms"] = adjusted_start
+                merged.append(seg)
+                continue
+
+            merged.append(seg)
+
+        return merged
     
     def _add_chapter_titles(
         self,

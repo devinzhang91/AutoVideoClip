@@ -4,7 +4,7 @@ import json
 import logging
 from typing import Any
 
-from app.config import load_prompt_template, load_system_config, load_transition_config
+from app.config import load_prompt_template, load_transition_config
 from app.services.llm_service import LLMService
 from app.utils.llm_json_compressor_v2 import compress_for_llm
 from app.utils.prompt_builder import build_prompt

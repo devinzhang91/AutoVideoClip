@@ -23,15 +23,12 @@ class SubtitleAlignmentService:
         self.compare_all = bool(align_cfg.get("compare_all", False))
         self.low_conf_threshold = float(align_cfg.get("low_conf_threshold", 0.72))
 
-    def _normalize(self, text: str) -> str:
-        return normalize_text(text)
-
-    def _safe_float(self, value: Any, default: float = 0.0) -> float:
-        return safe_float(value, default)
+    MIN_SEGMENT_DURATION_MS = 100.0
+    FALLBACK_SEGMENT_DURATION_MS = 200.0
 
     def _to_ms(self, value: Any, default: float = 0.0) -> float:
         """Ensure value is in milliseconds (input should already be in ms from ASR)."""
-        return self._safe_float(value, default)
+        return safe_float(value, default)
 
     def _build_timeline(self, utterances: list[dict[str, Any]]) -> list[dict[str, Any]]:
         timeline: list[dict[str, Any]] = []
@@ -79,7 +76,7 @@ class SubtitleAlignmentService:
         norm_to_timeline: list[int] = []
         for idx, item in enumerate(timeline):
             ch = item.get("char", "")
-            norm_ch = self._normalize(ch)
+            norm_ch = normalize_text(ch)
             if not norm_ch:
                 continue
             norm_chars.append(norm_ch)
@@ -112,6 +109,64 @@ class SubtitleAlignmentService:
                     best_end = end
         return best_start, best_end, best_score
 
+    def _locate_text_window(
+        self,
+        norm_stream: str,
+        norm_target: str,
+        cursor: int,
+    ) -> tuple[int, int, float]:
+        """Locate target in normalized stream, preferring exact match then fuzzy match."""
+        if not norm_target:
+            return -1, -1, 0.0
+
+        exact_pos = norm_stream.find(norm_target, cursor)
+        if exact_pos >= 0:
+            return exact_pos, exact_pos + len(norm_target), 1.0
+
+        return self._best_fuzzy_window(norm_stream, norm_target, cursor)
+
+    def _enforce_monotonic_timestamps(self, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Ensure subtitle timestamps are monotonic within each source video."""
+        repaired: list[dict[str, Any]] = []
+        prev_end_by_video: dict[int, float] = {}
+
+        for seg in segments:
+            current = dict(seg)
+            video_index = int(current.get("video_index", 0) or 0)
+            prev_end = prev_end_by_video.get(video_index)
+
+            start_time = safe_float(current.get("start_time", 0.0), 0.0)
+            end_time = safe_float(current.get("end_time", start_time), start_time)
+
+            if end_time < start_time:
+                end_time = start_time
+
+            if prev_end is not None and start_time < prev_end:
+                start_time = prev_end
+
+            if end_time - start_time < self.MIN_SEGMENT_DURATION_MS:
+                end_time = start_time + self.FALLBACK_SEGMENT_DURATION_MS
+
+            current["start_time"] = round(float(start_time), 3)
+            current["end_time"] = round(float(end_time), 3)
+            repaired.append(current)
+            prev_end_by_video[video_index] = end_time
+
+        return repaired
+
+    def _sanitize_result(self, result: dict[str, Any]) -> dict[str, Any]:
+        segments = result.get("segments")
+        if isinstance(segments, list):
+            result["segments"] = self._enforce_monotonic_timestamps(segments)
+
+        variants = result.get("variants")
+        if isinstance(variants, dict):
+            for key, variant_segments in list(variants.items()):
+                if isinstance(variant_segments, list):
+                    variants[key] = self._enforce_monotonic_timestamps(variant_segments)
+
+        return result
+
     def _align_local_video(
         self,
         video_index: int,
@@ -134,43 +189,63 @@ class SubtitleAlignmentService:
         for idx, sentence in enumerate(sentences):
             original_text = str(sentence.get("original_text", ""))
             corrected_text = str(sentence.get("corrected_text", ""))
-            target_text = corrected_text or original_text
-            norm_target = self._normalize(target_text)
+            norm_original = normalize_text(original_text)
+            norm_corrected = normalize_text(corrected_text)
+
+            candidate_targets: list[str] = []
+            if norm_original:
+                candidate_targets.append(norm_original)
+            if norm_corrected and norm_corrected != norm_original:
+                candidate_targets.append(norm_corrected)
 
             # 默认使用前一个句子的结束时间作为开始
             start_time = prev_end
             end_time = prev_end
             score = 0.0
 
-            if norm_target:
-                exact_pos = norm_stream.find(norm_target, cursor)
-                if exact_pos >= 0:
-                    s_norm = exact_pos
-                    e_norm = exact_pos + len(norm_target)
-                    score = 1.0
-                else:
-                    s_norm, e_norm, score = self._best_fuzzy_window(norm_stream, norm_target, cursor)
+            chosen_window: tuple[int, int, float, float, float] | None = None
+            fallback_window: tuple[int, int, float, float, float] | None = None
 
-                if s_norm >= 0 and e_norm > s_norm:
-                    t_start_idx = norm_to_timeline[s_norm]
-                    t_end_idx = norm_to_timeline[min(e_norm - 1, len(norm_to_timeline) - 1)]
-                    start_time = timeline[t_start_idx]["start"]
-                    end_time = timeline[t_end_idx]["end"]
-                    cursor = e_norm
-                else:
-                    # 未找到匹配，分配最小时间片（避免零长度）
-                    end_time = min(start_time + 500, video_end_time)  # 至少500ms
+            for norm_target in candidate_targets:
+                s_norm, e_norm, cand_score = self._locate_text_window(norm_stream, norm_target, cursor)
+                if s_norm < 0 or e_norm <= s_norm:
+                    continue
+
+                t_start_idx = norm_to_timeline[s_norm]
+                t_end_idx = norm_to_timeline[min(e_norm - 1, len(norm_to_timeline) - 1)]
+                cand_start = safe_float(timeline[t_start_idx]["start"], prev_end)
+                cand_end = safe_float(timeline[t_end_idx]["end"], cand_start)
+                if cand_end < cand_start:
+                    cand_end = cand_start
+
+                candidate = (s_norm, e_norm, cand_score, cand_start, cand_end)
+                if cand_start >= prev_end:
+                    chosen_window = candidate
+                    break
+                if fallback_window is None:
+                    fallback_window = candidate
+
+            active_window = chosen_window or fallback_window
+            if active_window is not None:
+                _, e_norm, score, start_time, end_time = active_window
+                cursor = e_norm
             else:
-                # 空文本，分配最小时间片
-                end_time = min(start_time + 200, video_end_time)  # 至少200ms
+                # 未找到匹配，分配最小时间片
+                end_time = min(start_time + 500, video_end_time)
 
             # 确保结束时间 >= 开始时间
             if end_time < start_time:
-                end_time = start_time + 200
+                end_time = start_time + self.FALLBACK_SEGMENT_DURATION_MS
+
+            # 防止时间回退
+            if start_time < prev_end:
+                start_time = prev_end
+                if end_time < start_time:
+                    end_time = start_time
             
             # 确保最小持续时间（避免零长度字幕）
-            if end_time - start_time < 100:
-                end_time = min(start_time + 200, video_end_time)
+            if end_time - start_time < self.MIN_SEGMENT_DURATION_MS:
+                end_time = min(start_time + self.FALLBACK_SEGMENT_DURATION_MS, video_end_time)
 
             prev_end = end_time
             # Ensure id is in format {video_index}-{sentence_index}
@@ -225,8 +300,8 @@ class SubtitleAlignmentService:
             seg_by_video.setdefault(video_index, []).append(
                 {
                     "id": seg.get("id", ""),
-                    "start_time": self._safe_float(seg.get("start_time", 0.0)),
-                    "end_time": self._safe_float(seg.get("end_time", 0.0)),
+                    "start_time": safe_float(seg.get("start_time", 0.0)),
+                    "end_time": safe_float(seg.get("end_time", 0.0)),
                     "text": seg.get("text", ""),
                 }
             )
@@ -278,8 +353,8 @@ class SubtitleAlignmentService:
                         "sentence_index": item.get("sentence_index", sentence_index),
                         "original_text": item.get("original_text", ""),
                         "corrected_text": item.get("corrected_text", ""),
-                        "start_time": self._safe_float(item.get("start_time", 0.0)),
-                        "end_time": self._safe_float(item.get("end_time", 0.0)),
+                        "start_time": safe_float(item.get("start_time", 0.0)),
+                        "end_time": safe_float(item.get("end_time", 0.0)),
                         "marks": item.get("marks", []) or [],
                         "alignment_score": 1.0,
                         "alignment_source": "llm",
@@ -299,10 +374,10 @@ class SubtitleAlignmentService:
             Local alignment operates in milliseconds. If LLM values are roughly 1/1000
             of local values, treat them as seconds and convert to ms.
             """
-            local_start = self._safe_float(local_seg.get("start_time", 0.0))
-            local_end = self._safe_float(local_seg.get("end_time", local_start))
-            llm_start = self._safe_float(llm_seg.get("start_time", 0.0))
-            llm_end = self._safe_float(llm_seg.get("end_time", llm_start))
+            local_start = safe_float(local_seg.get("start_time", 0.0))
+            local_end = safe_float(local_seg.get("end_time", local_start))
+            llm_start = safe_float(llm_seg.get("start_time", 0.0))
+            llm_end = safe_float(llm_seg.get("end_time", llm_start))
 
             if llm_end < llm_start:
                 llm_end = llm_start
@@ -366,7 +441,7 @@ class SubtitleAlignmentService:
 
         # Strategy A: Return local results immediately
         if self.strategy == "A":
-            return result
+            return self._sanitize_result(result)
 
         # Strategy B: Use LLM for all segments
         if self.strategy == "B":
@@ -378,7 +453,7 @@ class SubtitleAlignmentService:
             except Exception:
                 logger.exception("llm alignment failed, fallback to local alignment")
                 result["segments"] = local_segments
-            return result
+            return self._sanitize_result(result)
 
         # Strategy C: Hybrid approach - Local first, then LLM only for low-confidence
         # Step 2: Identify low-confidence segments
@@ -421,4 +496,4 @@ class SubtitleAlignmentService:
         if self.compare_all and llm_segments:
             result["variants"]["B"] = llm_segments
 
-        return result
+        return self._sanitize_result(result)

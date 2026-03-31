@@ -609,20 +609,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   text-decoration: none;
 }
 
-.clapper-cover-preview {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* `clapper-cover-preview` 已移除，使用通用 img + .hint 样式 */
 
-.clapper-cover-preview img {
-  width: 180px;
-  max-width: 100%;
-  max-height: 300px;
-  border-radius: 10px;
-  border: 1px solid #d1d5db;
-  object-fit: cover;
-}
 
 .clapper-media-row {
   display: grid;
@@ -836,10 +824,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border-left: 3px solid #10b981;
 }
 
-.chapter-sentence.sentence-end {
-  border-right: 3px solid #f59e0b;
-}
-
 .chapter-sentence-header {
   display: flex;
   align-items: center;
@@ -874,11 +858,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .chapter-boundary.start {
   background: #d1fae5;
   color: #065f46;
-}
-
-.chapter-boundary.end {
-  background: #fef3c7;
-  color: #92400e;
 }
 
 .sentence-text {

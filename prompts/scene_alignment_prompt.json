@@ -1,0 +1,64 @@
+{
+  "version": "1.0",
+  "description": "场景与字幕片段语义对齐",
+  "system_prompt": "你是一位专业的视频编辑助手，擅长将视频场景描述与语音字幕进行语义对齐。场景描述是抽象的、口语化程度较低的文字，ASR字幕是口语化的原始语音转文字。请严格按照JSON格式输出。",
+  "user_prompt_template": "## 场景列表（共{scene_count}个，按顺序）\n{scenes}\n\n## ASR字幕片段（共{segment_count}个，按时间顺序）\n{segments}\n\n## 任务\n1. 分析每个场景的语义主题；\n2. 在ASR字幕中找出与该场景语义最匹配的连续片段；\n3. 注意：ASR文本是口语化的，可能包含语气词、重复等；\n4. 场景描述更精炼，应找语义相近的字幕而非字面匹配。\n\n## 输出格式\n{json_schema}",
+  "json_schema": {
+    "type": "object",
+    "properties": {
+      "alignments": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "scene_id": {"type": "string", "description": "场景ID"},
+            "scene_index": {"type": "integer", "description": "场景序号（从1开始）"},
+            "scene_text": {"type": "string", "description": "场景描述文本"},
+            "start_time": {"type": "number", "description": "起始时间（秒，保留3位小数）"},
+            "end_time": {"type": "number", "description": "结束时间（秒，保留3位小数）"},
+            "matched_segment_ids": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "匹配的ASR片段ID列表"
+            },
+            "match_explanation": {"type": "string", "description": "匹配理由（1-2句话）"}
+          },
+          "required": ["scene_id", "scene_index", "scene_text", "start_time", "end_time", "matched_segment_ids", "match_explanation"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": ["alignments"],
+    "additionalProperties": false
+  },
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "scene_alignment_result",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "alignments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "scene_id": {"type": "string"},
+                "scene_index": {"type": "integer"},
+                "scene_text": {"type": "string"},
+                "start_time": {"type": "number"},
+                "end_time": {"type": "number"},
+                "matched_segment_ids": {"type": "array", "items": {"type": "string"}},
+                "match_explanation": {"type": "string"}
+              },
+              "required": ["scene_id", "scene_index", "scene_text", "start_time", "end_time", "matched_segment_ids", "match_explanation"]
+            }
+          }
+        },
+        "required": ["alignments"]
+      },
+      "strict": true
+    }
+  },
+  "thinking": {"type": "disabled"}
+}

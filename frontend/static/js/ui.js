@@ -9,6 +9,7 @@ const STEP_NAMES = {
   "llm_chapters": "章节分段",
   "chapter_merge": "片段合并",
   "ffmpeg_clip": "视频剪辑",
+  "generate_cover": "生成封面",
   "build_remotion": "构建合成配置",
   "generate_remotion_project": "生成预览项目",
   "remotion_render": "渲染输出",
@@ -19,7 +20,7 @@ const STEP_NAMES = {
 
 const STEP_ORDER = [
   "created", "extract_audio", "asr", "llm_segment_sorting", "llm_correction", "subtitle_alignment",
-  "llm_chapters", "chapter_merge", "ffmpeg_clip", "build_remotion",
+  "llm_chapters", "chapter_merge", "ffmpeg_clip", "generate_cover", "build_remotion",
   "generate_remotion_project", "remotion_render", "completed"
 ];
 
@@ -376,9 +377,6 @@ function escapeHtml(text) {
 function buildClapperAssetUrl(taskId, kind, sceneId = "") {
   const base = `http://localhost:5481/api/tasks/${encodeURIComponent(taskId)}/clapperboard`;
   const ts = Date.now();
-  if (kind === "cover") {
-    return `${base}/cover?t=${ts}`;
-  }
   if (kind === "image") {
     return `${base}/scenes/${encodeURIComponent(sceneId)}/image?t=${ts}`;
   }
@@ -388,7 +386,7 @@ function buildClapperAssetUrl(taskId, kind, sceneId = "") {
   return "";
 }
 
-function renderClapperboard(taskId, artifacts, statusEl, coverEl, listEl) {
+function renderClapperboard(taskId, artifacts, statusEl, listEl) {
   const cb = artifacts?.clapperboard || {};
   const status = cb.status || {};
   const scenes = cb.scenes?.scenes || [];
@@ -398,28 +396,12 @@ function renderClapperboard(taskId, artifacts, statusEl, coverEl, listEl) {
   const imageByScene = new Map((cb.scene_images?.items || []).map((x) => [String(x.scene_id), x]));
   const videoByScene = new Map((cb.scene_videos?.items || []).map((x) => [String(x.scene_id), x]));
   const alignByScene = new Map(alignItems.map((x) => [String(x.scene_id), x]));
-  const cover = cb.cover || {};
 
   if (statusEl) {
     if (!Object.keys(status).length) {
       statusEl.textContent = "未启用 Clapperboard";
     } else {
       statusEl.textContent = `状态: ${status.state || '-'} | 阶段: ${status.phase || '-'} | 进度: ${status.progress ?? 0}%`;
-    }
-  }
-
-  if (coverEl) {
-    const coverPath = cover.cover_final_path || cover.cover_background_path || "";
-    if (coverPath && taskId) {
-      const coverUrl = buildClapperAssetUrl(taskId, "cover");
-      coverEl.innerHTML = `
-        <div class="clapper-cover-preview">
-          <img src="${coverUrl}" alt="封面预览" loading="lazy" />
-          <div class="hint">${escapeHtml(cover.main_title || '')} / ${escapeHtml(cover.sub_title || '')}</div>
-        </div>
-      `;
-    } else {
-      coverEl.textContent = "封面未生成";
     }
   }
 
@@ -495,8 +477,8 @@ function renderClapperboard(taskId, artifacts, statusEl, coverEl, listEl) {
 }
 
 export {
-  STEP_NAMES, STEP_ORDER, isExportEnabled,
-  renderProgressBar, formatStatus, groupByVideo,
-  renderAsrList, renderLlmList, renderChapters, renderClapperboard, escapeHtml,
-  formatTime, formatDuration, formatTimeMs
+  STEP_NAMES, STEP_ORDER,
+  formatStatus,
+  renderAsrList, renderLlmList, renderChapters, renderClapperboard,
+  formatTime, formatDuration,
 };

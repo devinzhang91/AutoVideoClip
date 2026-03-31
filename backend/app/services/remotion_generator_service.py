@@ -493,22 +493,25 @@ export const VideoComposition: React.FC = () => {{
         for track in video_tracks:
             track_id = track.get("id", "track")
             src = track.get("src", "")
+            track_type = str(track.get("type", "video"))
             start_frame = track.get("start_frame", 0)
             duration_frames = track.get("duration_frames", 30)
             
             # 使用相对于 public 目录的路径
             video_basename = Path(src).name
             src_line = '{staticFile("' + video_basename + '")}'  # JSX 表达式
+            media_node = (
+                f"<Img src={src_line} style={{{{ width: '100%', height: '100%', objectFit: 'cover' }}}} />"
+                if track_type == "image"
+                else f"<Video src={src_line} style={{{{ width: '100%', height: '100%', objectFit: 'cover' }}}} />"
+            )
             sequences.append(f'''
       <Sequence
         key="{track_id}"
         from={{{start_frame}}}
         durationInFrames={{{duration_frames}}}
       >
-        <Video
-          src={src_line}
-          style={{{{ width: '100%', height: '100%', objectFit: 'cover' }}}}
-        />
+        {media_node}
       </Sequence>''')
         
         return "\n".join(sequences)
@@ -537,10 +540,13 @@ export const VideoComposition: React.FC = () => {{
             video_basename = Path(src).name
             src_line = '{staticFile("' + video_basename + '")}'
 
+            # 图片在下层(zIndex 10)，视频在上层(zIndex 20)覆盖图片
+            z_index = 20 if track_type == "video_pip" else 10
+
             media_node = (
                 f"<Img src={src_line} style={{{{ width: '100%', height: '100%', objectFit: 'cover' }}}} />"
                 if track_type == "image_pip"
-                else f"<Video src={src_line} style={{{{ width: '100%', height: '100%', objectFit: 'cover' }}}} />"
+                else f"<Video src={src_line} muted style={{{{ width: '100%', height: '100%', objectFit: 'cover' }}}} />"
             )
 
             sequences.append(f'''
@@ -549,7 +555,7 @@ export const VideoComposition: React.FC = () => {{
         from={{{start_frame}}}
         durationInFrames={{{duration_frames}}}
       >
-        <div style={{{{ position: 'absolute', right: '{margin_right}px', bottom: '{margin_bottom}px', width: '{width_ratio * 100:.2f}%', aspectRatio: '9 / 16', borderRadius: '18px', overflow: 'hidden', border: '4px solid rgba(255,255,255,0.9)', boxShadow: '0 18px 50px rgba(0,0,0,0.45)', zIndex: 40, backgroundColor: '#000' }}}}>
+        <div style={{{{ position: 'absolute', right: '{margin_right}px', bottom: '{margin_bottom}px', width: '{width_ratio * 100:.2f}%', aspectRatio: '9 / 16', borderRadius: '18px', overflow: 'hidden', border: '4px solid rgba(255,255,255,0.9)', boxShadow: '0 18px 50px rgba(0,0,0,0.45)', zIndex: {z_index}, backgroundColor: '#000' }}}}>
           {media_node}
         </div>
       </Sequence>''')

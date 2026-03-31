@@ -9,6 +9,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from app.api.models import (
     ClapperboardStatusResponse,
+    CoverUploadResponse,
+    CoverStatusResponse,
     PreviewInfoResponse,
     PreviewStartResponse,
     ProcessResponse,
@@ -23,7 +25,7 @@ from app.api.models import (
 from app.services.task_service import TaskService
 from app.services.task_manager import task_manager
 from app.utils.time_converter import convert_artifacts_for_frontend, convert_result_for_frontend
-from app.utils.json_loader import read_json
+from app.utils.json_loader import read_json, write_json
 import asyncio
 import json
 
@@ -44,6 +46,7 @@ def create_task(payload: TaskCreateRequest) -> TaskCreateResponse:
         safety_margin=payload.safety_margin,
         enable_clapperboard=payload.enable_clapperboard,
         clapperboard=payload.clapperboard.model_dump(),
+        cover=payload.cover.model_dump(),
     )
     return TaskCreateResponse(**data)
 
@@ -443,6 +446,89 @@ async def regenerate_clapperboard_cover(task_id: str) -> dict[str, Any]:
     except Exception as exc:
         logger.exception("regenerate_clapperboard_cover failed: task_id=%s", task_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# ========== 独立封面 API ==========
+
+COVER_PLATE_ALLOWED_SUFFIXES = {"jpg", "jpeg", "png", "webp"}
+
+
+@router.post("/tasks/{task_id}/cover/upload-plate", response_model=CoverUploadResponse)
+async def upload_cover_plate(task_id: str, file: UploadFile = File(...)) -> CoverUploadResponse:
+    """上传封面底片（jpg/jpeg/png/webp）"""
+    try:
+        service.fm.ensure_task_exists(task_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    src_name = file.filename or "plate.png"
+    suffix = Path(src_name).suffix.lower().lstrip(".")
+    if suffix not in COVER_PLATE_ALLOWED_SUFFIXES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unsupported file format: {src_name}; supported={sorted(COVER_PLATE_ALLOWED_SUFFIXES)}",
+        )
+
+    plate_dir = service.fm.cover_plate_dir(task_id)
+    plate_dir.mkdir(parents=True, exist_ok=True)
+    dest = plate_dir / f"plate.{suffix}"
+    content = await file.read()
+    dest.write_bytes(content)
+
+    # 记录底片路径到 cover.json
+    cover_file = service.fm.cover_status_file(task_id)
+    cover_data: dict[str, Any] = {}
+    if cover_file.exists():
+        try:
+            cover_data = read_json(cover_file) or {}
+        except Exception:
+            cover_data = {}
+    cover_data["plate_path"] = str(dest)
+    cover_data["plate_filename"] = src_name
+    write_json(cover_file, cover_data)
+
+    return CoverUploadResponse(task_id=task_id, plate_path=str(dest), filename=src_name)
+
+
+@router.get("/tasks/{task_id}/cover/status", response_model=CoverStatusResponse)
+def get_cover_status(task_id: str) -> CoverStatusResponse:
+    """获取封面生成状态"""
+    cover_file = service.fm.cover_status_file(task_id)
+    if not cover_file.exists():
+        return CoverStatusResponse(task_id=task_id, enabled=False, status="not_started")
+    try:
+        data = read_json(cover_file) or {}
+    except Exception:
+        data = {}
+    return CoverStatusResponse(
+        task_id=task_id,
+        enabled=bool(data.get("enabled", False)),
+        status=data.get("status", "not_started"),
+        title=data.get("title"),
+        keyword=data.get("keyword"),
+        mode=data.get("mode"),
+        prompt=data.get("prompt"),
+        cover_path=data.get("cover_path"),
+        error=data.get("error"),
+    )
+
+
+@router.get("/tasks/{task_id}/cover/image")
+def get_cover_image(task_id: str) -> FileResponse:
+    """下载封面图片"""
+    cover_file = service.fm.cover_status_file(task_id)
+    if not cover_file.exists():
+        raise HTTPException(status_code=404, detail="cover not generated yet")
+    try:
+        data = read_json(cover_file) or {}
+    except Exception:
+        raise HTTPException(status_code=404, detail="cover status file invalid")
+    cover_path = Path(data.get("cover_path", ""))
+    if not cover_path.exists() or not cover_path.is_file():
+        raise HTTPException(status_code=404, detail="cover image file not found")
+    suffix = cover_path.suffix.lower().lstrip(".")
+    media_type = "image/jpeg" if suffix in {"jpg", "jpeg"} else "image/png"
+    return FileResponse(path=cover_path, media_type=media_type, filename=f"{task_id}_cover{cover_path.suffix}")
 
 
 # ========== 服务状态管理 API ==========

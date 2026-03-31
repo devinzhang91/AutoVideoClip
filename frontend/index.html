@@ -66,7 +66,23 @@
               <input type="checkbox" id="clapperImageMode" style="width: 16px; height: 16px; cursor: pointer;" />
               <label for="clapperImageMode" style="margin-bottom: 0; font-size: 13px; cursor: pointer; user-select: none;">配图模式（分镜图片固定最大5秒，不跟随字幕时长）</label>
             </div>
-            <div style="display: grid; grid-template-columns: repeat(3, minmax(140px, 1fr)); gap: 10px;">
+            <div style="margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
+              <input type="checkbox" id="clapperImageTranslation" style="width: 16px; height: 16px; cursor: pointer;" />
+              <label for="clapperImageTranslation" style="margin-bottom: 0; font-size: 13px; cursor: pointer; user-select: none;">翻译图片文字为中文</label>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 10px;">
+              <div>
+                <label for="clapperMaxScenesMode" style="font-size: 12px; margin-bottom: 4px;">分镜数量</label>
+                <select id="clapperMaxScenesMode">
+                  <option value="auto">自动</option>
+                  <option value="manual">手动</option>
+                </select>
+              </div>
+              <div>
+                <label for="clapperMaxScenes" style="font-size: 12px; margin-bottom: 4px;">最大分镜数</label>
+                <input id="clapperMaxScenes" type="number" min="4" max="24" step="1" value="12" disabled />
+                <p id="clapperMaxScenesHint" class="hint" style="font-size: 11px; margin-top: 2px;">自动模式下按文案长度和视频时长动态调整</p>
+              </div>
               <div>
                 <label for="clapperPromptStyle" style="font-size: 12px; margin-bottom: 4px;">分镜风格</label>
                 <select id="clapperPromptStyle">
@@ -85,6 +101,39 @@
                 <input id="clapperVideoModel" type="text" placeholder="doubao-seedance-1-5-pro-251215" />
               </div>
             </div>
+          </div>
+
+          <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px;">
+            <input type="checkbox" id="enableCover" style="width: 18px; height: 18px; cursor: pointer;">
+            <label for="enableCover" style="margin-bottom: 0; font-weight: 500; cursor: pointer; user-select: none;">独立生成封面（不依赖场记板）</label>
+          </div>
+
+          <div id="coverOptions" style="margin-top: 8px; padding: 10px; background: #f8fafc; border: 1px solid #dbe6ef; border-radius: 8px; display: none;">
+            <div style="display: grid; grid-template-columns: repeat(2, minmax(220px, 1fr)); gap: 10px;">
+              <div>
+                <label for="coverTitle" style="font-size: 12px; margin-bottom: 4px;">封面标题（可空，空则自动生成）</label>
+                <input id="coverTitle" type="text" placeholder="例如：三分钟搞懂量子计算" />
+              </div>
+              <div>
+                <label for="coverKeyword" style="font-size: 12px; margin-bottom: 4px;">高亮关键词（可空，空则自动提取）</label>
+                <input id="coverKeyword" type="text" placeholder="例如：量子计算" />
+              </div>
+              <div>
+                <label for="coverImageModel" style="font-size: 12px; margin-bottom: 4px;">封面图片模型</label>
+                <input id="coverImageModel" type="text" placeholder="doubao-seedream-4-5-251128" />
+              </div>
+              <div>
+                <label for="coverPlate" style="font-size: 12px; margin-bottom: 4px;">上传封面底片（可选）</label>
+                <input id="coverPlate" type="file" accept="image/png,image/jpeg,image/webp" />
+              </div>
+            </div>
+            <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px;">
+              <input type="checkbox" id="coverUseScript" style="width: 16px; height: 16px; cursor: pointer;" />
+              <label for="coverUseScript" style="margin-bottom: 0; font-size: 13px; cursor: pointer; user-select: none;">文案封面：从文案提取视觉元素（物件/图标/人物）增强 prompt</label>
+            </div>
+            <p class="hint" style="margin-top: 6px; font-size: 12px;">
+              规则：无底片走文生图；有底片走图生图。封面会插入主轨首帧（约30ms）。
+            </p>
           </div>
 
           <div style="margin-top: 16px; padding: 12px; background: #f6f8fa; border-radius: 8px; border: 1px solid #e1e4e8;">
@@ -231,13 +280,18 @@
 
       <section style="margin-top: 16px;">
         <article class="panel">
-          <h2>6) Clapperboard 分镜中间结果</h2>
+          <h2>6) 封面生成结果</h2>
+          <p class="hint">展示封面标题、关键词、生成模式（文生图/图生图）和输出图片。</p>
+          <div id="coverStatus" class="status">未启用封面</div>
+          <div id="coverResult" class="hint" style="margin-top: 8px;">-</div>
+        </article>
+      </section>
+
+      <section style="margin-top: 16px;">
+        <article class="panel">
+          <h2>7) Clapperboard 分镜中间结果</h2>
           <p class="hint">展示分镜文案、起止时间、持续时长、对齐ASR字幕，以及分镜图/视频状态。</p>
           <div id="clapperboardStatus" class="status">未启用 Clapperboard</div>
-          <div class="actions" style="margin-top: 8px;">
-            <button id="regenCoverBtn" class="secondary">重生成封面</button>
-          </div>
-          <div id="clapperboardCover" class="hint" style="margin-top: 8px;">-</div>
           <div class="list" id="clapperboardList"></div>
         </article>
       </section>
@@ -309,7 +363,7 @@
               <div class="setting-item">
                 <label>清除旧任务数据</label>
                 <p class="hint" style="margin-bottom: 10px;">删除输出文件夹中所有旧的任务文件夹和数据，释放磁盘空间</p>
-                <button id="clearOldDataBtn" class="danger" style="width: auto; padding: 8px 16px;" onclick="console.log('[TEST] Button clicked via inline onclick')">🗑️ 清除旧数据</button>
+                <button id="clearOldDataBtn" class="danger" style="width: auto; padding: 8px 16px;">🗑️ 清除旧数据</button>
               </div>
             </div>
           </div>
@@ -367,6 +421,6 @@
       </div>
     </div>
 
-    <script type="module" src="static/js/main.js"></script>
+    <script type="module" src="static/js/main.js?v=20260330_1"></script>
   </body>
 </html>

@@ -7,6 +7,7 @@ from typing import Any
 from app.config import load_prompt_template
 from app.services.llm_service import LLMService
 from app.utils.prompt_builder import build_prompt
+from app.utils.text_utils import split_script_paragraphs
 
 
 logger = logging.getLogger(__name__)
@@ -15,18 +16,28 @@ logger = logging.getLogger(__name__)
 class SegmentSortingService:
     """Sort ASR video chunks to script paragraph order using LLM with local fallback."""
 
+    MIN_ACCEPTED_LLM_SCORE = 0.35
+
     def __init__(self, llm_service: LLMService) -> None:
         self.llm_service = llm_service
 
     @staticmethod
-    def _split_script_paragraphs(script: str) -> list[str]:
-        paragraphs = [p.strip() for p in script.splitlines() if p.strip()]
-        if paragraphs:
-            return paragraphs
+    def _local_match_index_unused(text: str, paragraphs: list[str], used_indexes: set[int]) -> int:
+        """Find best local paragraph index while preferring unused indexes."""
+        if not paragraphs:
+            return 0
 
-        # Fallback for single-line scripts: split by major sentence punctuation.
-        tmp = script.replace("！", "！\n").replace("？", "？\n").replace("。", "。\n")
-        return [p.strip() for p in tmp.splitlines() if p.strip()]
+        scored = [
+            (i, SequenceMatcher(None, text, paragraph).ratio())
+            for i, paragraph in enumerate(paragraphs)
+        ]
+        scored.sort(key=lambda x: x[1], reverse=True)
+
+        for i, _ in scored:
+            if i not in used_indexes:
+                return i
+
+        return scored[0][0]
 
     @staticmethod
     def _local_match_index(text: str, paragraphs: list[str]) -> int:
@@ -46,7 +57,7 @@ class SegmentSortingService:
         script: str,
         utterances_by_video: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        paragraphs = self._split_script_paragraphs(script)
+        paragraphs = split_script_paragraphs(script)
         if not utterances_by_video:
             return {
                 "paragraphs": paragraphs,
@@ -131,19 +142,46 @@ class SegmentSortingService:
 
         sorted_items: list[dict[str, Any]] = []
         output_mappings: list[dict[str, Any]] = []
+        used_paragraph_indexes: set[int] = set()
+        multi_video_mode = len(utterances_by_video) > 1
+
         for idx, item in enumerate(utterances_by_video):
             video_index = int(item.get("video_index", idx))
             llm_match = mapping_by_video.get(video_index)
+            llm_accepted = False
+
             if llm_match:
                 paragraph_index = llm_match["paragraph_index"]
                 matched_paragraph = llm_match["matched_paragraph"]
                 score = llm_match["score"]
                 source = llm_match["source"]
+
+                if score < self.MIN_ACCEPTED_LLM_SCORE:
+                    llm_accepted = False
+                elif multi_video_mode and paragraph_index in used_paragraph_indexes:
+                    llm_accepted = False
+                else:
+                    llm_accepted = True
             else:
-                paragraph_index = self._local_match_index(item.get("merged_text", ""), paragraphs)
+                paragraph_index = 0
+                matched_paragraph = ""
+                score = 0.0
+                source = "local_fallback"
+
+            if not llm_accepted:
+                if multi_video_mode:
+                    paragraph_index = self._local_match_index_unused(
+                        item.get("merged_text", ""),
+                        paragraphs,
+                        used_paragraph_indexes,
+                    )
+                else:
+                    paragraph_index = self._local_match_index(item.get("merged_text", ""), paragraphs)
                 matched_paragraph = paragraphs[paragraph_index]
                 score = 0.0
                 source = "local_fallback"
+
+            used_paragraph_indexes.add(paragraph_index)
 
             sorted_items.append(
                 {

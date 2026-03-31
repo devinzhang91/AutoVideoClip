@@ -1,8 +1,8 @@
 {
   "version": "1.2",
   "description": "Vibe模式：一键完成片段排序、文本校正和章节分段（单次LLM请求）",
-  "system_prompt": "你是一位专业的视频剪辑助手。你的任务是在一次处理中完成三个工作：1)将ASR视频片段按参考文案排序；2)校正ASR文本错误；3)将内容分成3-5个章节。\n\n【重要原则】\n- 严格以ASR文本为基础进行最小修改，仅修正明显错误\n- 内容完整性第一：绝不遗漏、删除或截断ASR识别的任何文本\n- 禁止输出解释，只输出符合JSON Schema的JSON",
-  "user_prompt_template": "## 参考文案（按段落顺序）\n{script_paragraphs}\n\n## ASR识别结果（按视频原始顺序）\n{asr_segments}\n\n## 任务\n请在一次处理中完成以下三个任务：\n\n### 任务1：片段排序\n- 分析每个视频的ASR文本，将其匹配到参考文案的最佳段落\n- 返回每个视频的 paragraph_index（从0开始）\n\n### 任务2：文本校正【内容完整性优先】\n- 严格以ASR merged_text 为基础，遵循'最小修改原则'\n- 仅修正：明显错别字、专有名词/人名、英文/数字串拼写\n- 【关键】必须保留ASR中的所有文字内容，不得遗漏任何部分\n- 【字幕切分规则 - 严格遵循】\n  * 每个返回的 `sentence` 应尽量短，单块最大长度不得超过 16 个字符（中文/汉字计为1，英文单词按字符计数）\n  * 优先按自然语义和标点分句（，。！？；）\n  * 若原句超过16字符长度上限，优先在最近的自然停顿、标点（，。！？；:）或空格处进行拆分，避免在单词或数字串中间断开\n  * 若实在没有合适拆点，按单词边界拆分\n  * 拆分后每个片段都应作为独立的 `sentence` 返回，`original_text` 必须等于该片段在 `merged_text` 中的精确子串\n  * 拆分时要尽量保持语义完整，不应改变句意，绝对禁止合并多句或删除内容\n- 识别并标记需要删除的内容（仅当确定是重复/口误时）：\n  * 完全重复的录制片段（duplicate_take）\n  * 口误/重启的未完成句（false_start）\n- 【ID格式】每个sentence的id必须为：{{video_index}}-{{sentence_index}}\n- 【完整性检查】corrected_merged_text 必须包含 merged_text 的所有有效内容（除明确标记remove的）\n\n### 任务3：章节分段\n- 将校正后的内容分成3-5个章节\n- 为每个章节指定：title（标题）、subtitle（副标题）\n- 为每个sentence标记chapter_index（0-based）\n\n## 输出JSON Schema\n{json_schema}",
+  "system_prompt": "你是一位专业的视频剪辑助手。你的任务是在一次处理中完成三个工作：1)将ASR视频片段按参考文案排序；2)校正ASR文本错误；3)将内容分成3-5个章节。\n\n【重要原则】\n- 严格以ASR文本为基础进行最小修改，仅修正明显错误\n- 内容完整性第一：绝不遗漏、删除或截断ASR识别的任何文本\n- 禁止输出解释，只输出符合JSON Schema的JSON\n- 【输出精简】无修改时简化输出：corrected_text与original_text相同时可省略corrected_text；marks为空数组时省略marks字段\n- 【matched_paragraph精简】只返回前30个字符加省略号'...'",
+  "user_prompt_template": "## 参考文案（按段落顺序）\n{script_paragraphs}\n\n## ASR识别结果（按视频原始顺序）\n{asr_segments}\n\n## 任务\n请在一次处理中完成以下三个任务：\n\n### 任务1：片段排序\n- 分析每个视频的ASR文本，将其匹配到参考文案的最佳段落\n- 返回每个视频的 paragraph_index（从0开始）\n- matched_paragraph 只返回前30个字符+'...'即可\n\n### 任务2：文本校正【内容完整性优先】\n- 严格以ASR merged_text 为基础，遵循'最小修改原则'\n- 仅修正：明显错别字、专有名词/人名、英文/数字串拼写\n- 【关键】必须保留ASR中的所有文字内容，不得遗漏任何部分\n- 【输出精简】若 corrected_text 与 original_text 完全相同，JSON中可省略 corrected_text 字段\n- 【marks精简】若 marks 为空数组，JSON中可省略 marks 字段\n- 【merged_text精简】若 merged_text 与 corrected_merged_text 完全相同，可省略 corrected_merged_text\n- 【字幕切分规则 - 严格遵循】\n  * 每个返回的 `sentence` 应尽量短，单块最大长度不得超过 16 个字符（中文/汉字计为1，英文单词按字符计数）\n  * 优先按自然语义和标点分句（，。！？；）\n  * 若原句超过16字符长度上限，优先在最近的自然停顿、标点（，。！？；:）或空格处进行拆分，避免在单词或数字串中间断开\n  * 若实在没有合适拆点，按单词边界拆分\n  * 拆分后每个片段都应作为独立的 `sentence` 返回，`original_text` 必须等于该片段在 `merged_text` 中的精确子串\n  * 拆分时要尽量保持语义完整，不应改变句意，绝对禁止合并多句或删除内容\n- 识别并标记需要删除的内容（仅当确定是重复/口误时）：\n  * 完全重复的录制片段（duplicate_take）\n  * 口误/重启的未完成句（false_start）\n- 【ID格式】每个sentence的id必须为：{{video_index}}-{{sentence_index}}\n- 【完整性检查】corrected_merged_text 必须包含 merged_text 的所有有效内容（除明确标记remove的）\n\n### 任务3：章节分段\n- 将校正后的内容分成3-5个章节\n- 为每个章节指定：title（标题）、subtitle（副标题）\n- 为每个sentence标记chapter_index（0-based）\n- 【输出精简】subtitle为空时可省略，text字段可省略\n\n## 输出JSON Schema（部分字段可省略）\n{json_schema}",
   "json_schema": {
     "type": "object",
     "properties": {
@@ -31,7 +31,8 @@
                 "video_index",
                 "paragraph_index",
                 "matched_paragraph"
-              ]
+              ],
+              "description": "score字段可省略"
             }
           }
         },
@@ -43,7 +44,8 @@
         "type": "object",
         "properties": {
           "corrected_script": {
-            "type": "string"
+            "type": "string",
+            "description": "可省略，后端会从utterances拼接"
           },
           "utterances_by_video": {
             "type": "array",
@@ -57,7 +59,8 @@
                   "type": "string"
                 },
                 "corrected_merged_text": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "可省略，当与merged_text相同时"
                 },
                 "sentences": {
                   "type": "array",
@@ -77,10 +80,12 @@
                         "type": "string"
                       },
                       "corrected_text": {
-                        "type": "string"
+                        "type": "string",
+                        "description": "可省略，当与original_text相同时"
                       },
                       "marks": {
                         "type": "array",
+                        "description": "可省略，当为空数组时",
                         "items": {
                           "type": "object",
                           "properties": {
@@ -103,11 +108,9 @@
                     },
                     "required": [
                       "id",
-                      "video_index",
-                      "sentence_index",
-                      "original_text",
-                      "corrected_text"
-                    ]
+                      "original_text"
+                    ],
+                    "description": "video_index, sentence_index, corrected_text, marks可省略"
                   }
                 }
               },
@@ -115,7 +118,8 @@
                 "video_index",
                 "merged_text",
                 "sentences"
-              ]
+              ],
+              "description": "corrected_merged_text可省略"
             }
           }
         },
@@ -143,28 +147,32 @@
                   "type": "string"
                 },
                 "subtitle": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "可省略，当为空时"
                 },
                 "text": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "可省略"
                 },
                 "sentence_id": {
                   "type": "string",
                   "description": "章节起始位置的句子ID"
                 },
                 "transition_type": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "可省略，后端会设置默认值"
                 },
                 "transition_duration_ms": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "可省略，后端会设置默认值"
                 }
               },
               "required": [
                 "index",
                 "title",
-                "subtitle",
                 "sentence_id"
-              ]
+              ],
+              "description": "subtitle, text, transition_type, transition_duration_ms可省略"
             }
           },
           "sentence_marks": {

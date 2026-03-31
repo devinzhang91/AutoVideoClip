@@ -31,6 +31,9 @@ class TaskFileManager:
             "clapperboard/scene_images",
             "clapperboard/scene_videos",
             "clapperboard/cover",
+            "cover",
+            "cover/plate",
+            "cover/output",
         ]:
             (root / name).mkdir(parents=True, exist_ok=True)
         return root
@@ -115,3 +118,17 @@ class TaskFileManager:
 
     def clapperboard_manifest_file(self, task_id: str) -> Path:
         return self.clapperboard_dir(task_id) / "manifest.json"
+
+    # -------- 独立封面 --------
+
+    def cover_dir(self, task_id: str) -> Path:
+        return self.task_dir(task_id) / "cover"
+
+    def cover_plate_dir(self, task_id: str) -> Path:
+        return self.cover_dir(task_id) / "plate"
+
+    def cover_output_dir(self, task_id: str) -> Path:
+        return self.cover_dir(task_id) / "output"
+
+    def cover_status_file(self, task_id: str) -> Path:
+        return self.cover_dir(task_id) / "cover.json"

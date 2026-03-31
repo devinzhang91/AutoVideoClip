@@ -23,7 +23,7 @@ from app.utils.text_utils import normalize_text, safe_float, utc_now_iso
 logger = logging.getLogger(__name__)
 
 # Constants
-MIN_VIDEO_DURATION_SEC = 4
+MIN_VIDEO_DURATION_SEC = 5
 MAX_VIDEO_DURATION_SEC = 12
 SCENE_TEXT_TRUNCATE_LEN = 420
 FALLBACK_CHUNK_SIZE = 36
@@ -31,6 +31,12 @@ MAX_SEMAPHORE_CONCURRENCY = 4
 MAX_IMAGE_GENERATION_CONCURRENCY = 5
 MAX_IMAGE_GENERATION_RETRIES = 3
 MAX_IMAGE_MODE_DURATION_MS = 5000  # 5 seconds max for image mode
+DEFAULT_MAX_SCENES = 12
+MIN_MAX_SCENES = 4
+MAX_MAX_SCENES = 24
+SCRIPT_CHARS_PER_SCENE = 110
+SCRIPT_SENTENCES_PER_SCENE = 3
+VIDEO_SECONDS_PER_SCENE = 10
 
 
 class ClapperboardOrchestratorService:
@@ -50,14 +56,8 @@ class ClapperboardOrchestratorService:
     def _now(self) -> str:
         return utc_now_iso()
 
-    def _normalize(self, text: str) -> str:
-        return normalize_text(text)
-
     def _is_meaningful_text(self, text: str) -> bool:
-        return bool(self._normalize(text))
-
-    def _safe_float(self, value: Any, default: float = 0.0) -> float:
-        return safe_float(value, default)
+        return bool(normalize_text(text))
 
     def _safe_read_json(self, path: Path, default: dict[str, Any] | None = None) -> dict[str, Any]:
         """Read JSON file, returning default if file doesn't exist or is invalid."""
@@ -65,6 +65,89 @@ class ClapperboardOrchestratorService:
             return read_json(path)
         except Exception:
             return default if default is not None else {}
+
+    def _clamp_max_scenes(self, value: Any, default: int | None = None) -> int:
+        fallback = DEFAULT_MAX_SCENES if default is None else int(default)
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            parsed = fallback
+        return max(MIN_MAX_SCENES, min(MAX_MAX_SCENES, parsed))
+
+    def _default_max_scenes(self) -> int:
+        return self._clamp_max_scenes(self.system_config.get("clapperboard", {}).get("max_scenes", DEFAULT_MAX_SCENES), DEFAULT_MAX_SCENES)
+
+    def _estimate_max_scenes_from_script(self, script: str) -> int:
+        normalized = normalize_text(script)
+        if not normalized:
+            return self._default_max_scenes()
+
+        raw_sentence_count = 0
+        for part in re.split(r"[\n\r]+", script or ""):
+            part = part.strip()
+            if not part:
+                continue
+            raw_sentence_count += len([seg for seg in re.split(r"(?<=[。！？.!?])", part) if self._is_meaningful_text(seg)])
+
+        char_estimate = math.ceil(len(normalized) / SCRIPT_CHARS_PER_SCENE)
+        sentence_estimate = math.ceil(max(1, raw_sentence_count) / SCRIPT_SENTENCES_PER_SCENE)
+        return self._clamp_max_scenes(max(char_estimate, sentence_estimate), self._default_max_scenes())
+
+    def _estimate_max_scenes_from_duration(self, total_duration_sec: float) -> int:
+        if total_duration_sec <= 0:
+            return self._default_max_scenes()
+        return self._clamp_max_scenes(math.ceil(total_duration_sec / VIDEO_SECONDS_PER_SCENE), self._default_max_scenes())
+
+    def _resolve_max_scenes(self, script: str, config: dict[str, Any] | None = None, *, total_duration_sec: float = 0.0) -> dict[str, Any]:
+        cfg = dict(config or {})
+        mode = str(cfg.get("max_scenes_mode", "auto") or "auto").strip().lower()
+        if mode not in {"auto", "manual"}:
+            mode = "auto"
+
+        default_max_scenes = self._default_max_scenes()
+        manual_value = self._clamp_max_scenes(cfg.get("max_scenes", default_max_scenes), default_max_scenes)
+        if mode == "manual":
+            return {
+                "mode": "manual",
+                "value": manual_value,
+                "source": "manual",
+                "script_estimate": manual_value,
+                "video_duration_sec": round(max(0.0, total_duration_sec), 3),
+            }
+
+        script_estimate = self._estimate_max_scenes_from_script(script)
+        if total_duration_sec > 0:
+            return {
+                "mode": "auto",
+                "value": self._estimate_max_scenes_from_duration(total_duration_sec),
+                "source": "video_duration",
+                "script_estimate": script_estimate,
+                "video_duration_sec": round(total_duration_sec, 3),
+            }
+
+        return {
+            "mode": "auto",
+            "value": script_estimate,
+            "source": "script_length",
+            "script_estimate": script_estimate,
+            "video_duration_sec": 0.0,
+        }
+
+    def _cap_segments_to_max_scenes(self, segments: list[str], max_scenes: int) -> list[str]:
+        capped = [str(seg).strip() for seg in segments if self._is_meaningful_text(str(seg))]
+        limit = max(1, self._clamp_max_scenes(max_scenes, self._default_max_scenes()))
+        while len(capped) > limit:
+            merged: list[str] = []
+            i = 0
+            while i < len(capped):
+                if i + 1 < len(capped):
+                    merged.append(f"{capped[i]} {capped[i + 1]}")
+                    i += 2
+                else:
+                    merged.append(capped[i])
+                    i += 1
+            capped = merged
+        return capped
 
     def _get_clapper_prompt(self, *keys: str, default: Any = "") -> Any:
         node: Any = self.clapper_prompts
@@ -193,7 +276,7 @@ class ClapperboardOrchestratorService:
         }
         write_json(self.fm.clapperboard_status_file(task_id), payload)
 
-    def _split_script_to_scenes(self, script: str) -> list[dict[str, Any]]:
+    def _split_script_to_scenes(self, script: str, max_scenes: int | None = None) -> list[dict[str, Any]]:
         chunks: list[str] = []
         for part in re.split(r"[\n\r]+", script or ""):
             part = part.strip()
@@ -213,6 +296,9 @@ class ClapperboardOrchestratorService:
         if not chunks and self._is_meaningful_text(script):
             chunks = [script.strip()]
 
+        if max_scenes is not None:
+            chunks = self._cap_segments_to_max_scenes(chunks, max_scenes)
+
         scenes: list[dict[str, Any]] = []
         for i, text in enumerate(chunks, start=1):
             scenes.append(
@@ -226,32 +312,35 @@ class ClapperboardOrchestratorService:
             )
         return scenes
 
-    async def _split_script_to_scenes_with_llm(self, script: str) -> tuple[str, list[str], list[dict[str, Any]]]:
+    async def _split_script_to_scenes_with_llm(self, script: str, max_scenes: int | None = None) -> tuple[str, list[str], list[dict[str, Any]]]:
         if self.prompt_llm is None:
-            scenes = self._split_script_to_scenes(script)
+            scenes = self._split_script_to_scenes(script, max_scenes=max_scenes)
             return script[:120], [], scenes
 
         template = str(self._get_clapper_prompt("article_splitter", "user_prompt_template", default="")).strip()
         if not template:
-            scenes = self._split_script_to_scenes(script)
+            scenes = self._split_script_to_scenes(script, max_scenes=max_scenes)
             return script[:120], [], scenes
 
         user_prompt = template.replace("{article_text}", script)
-        response_format = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "article_split",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "summary": {"type": "string"},
-                        "keywords": {"type": "string"},
-                        "segments": {"type": "array", "items": {"type": "string"}},
+        # 从 prompt 配置中读取 response_format，支持在 prompts/clapperboard_prompts.json 中自定义
+        response_format = self._get_clapper_prompt("article_splitter", "response_format", default=None)
+        if not response_format:
+            response_format = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "article_split",
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "summary": {"type": "string"},
+                            "keywords": {"type": "string"},
+                            "segments": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["summary", "keywords", "segments"],
                     },
-                    "required": ["summary", "keywords", "segments"],
                 },
-            },
-        }
+            }
 
         try:
             logger.info("[Clapperboard] LLM scene split start")
@@ -267,20 +356,7 @@ class ClapperboardOrchestratorService:
             if not raw_segments:
                 raise ValueError("llm returned empty segments")
 
-            # 防止分镜过多：过长时按相邻两段合并。
-            max_scenes = int(self.system_config.get("clapperboard", {}).get("max_scenes", 12) or 12)
-            segments = raw_segments
-            while len(segments) > max_scenes:
-                merged: list[str] = []
-                i = 0
-                while i < len(segments):
-                    if i + 1 < len(segments):
-                        merged.append(f"{segments[i]} {segments[i + 1]}")
-                        i += 2
-                    else:
-                        merged.append(segments[i])
-                        i += 1
-                segments = merged
+            segments = self._cap_segments_to_max_scenes(raw_segments, max_scenes or self._default_max_scenes())
 
             scenes: list[dict[str, Any]] = []
             for i, text in enumerate(segments, start=1):
@@ -297,7 +373,7 @@ class ClapperboardOrchestratorService:
             return (summary or script[:120]), keywords, scenes
         except Exception as exc:
             logger.warning("[Clapperboard] LLM scene split failed, fallback local split: %s", exc)
-            scenes = self._split_script_to_scenes(script)
+            scenes = self._split_script_to_scenes(script, max_scenes=max_scenes)
             return script[:120], [], scenes
 
     def _build_prompts(self, scenes: list[dict[str, Any]], style: str) -> list[dict[str, Any]]:
@@ -548,6 +624,63 @@ class ClapperboardOrchestratorService:
             logger.warning("[Clapperboard] image generation failed: model=%s error=%s", model, exc)
             return {"success": False, "error": str(exc)}
 
+    async def _translate_scene_image(
+        self, image_path: Path, segment_text: str, model: str, size: str, output_path: Path
+    ) -> dict[str, Any]:
+        """Translate English text in image to Chinese using image-to-image generation."""
+        api_key, base_url = self._volcengine_credentials()
+        if not api_key:
+            return {"success": False, "error": "missing volcengine api_key"}
+        if not model:
+            return {"success": False, "error": "missing image model"}
+        if not image_path.exists() or image_path.stat().st_size <= 0:
+            return {"success": False, "error": "image input missing"}
+
+        # Build translation prompt from template
+        translator_template = self.clapper_prompts.get("image_translator", {}).get("template", "")
+        translation_prompt = translator_template.format(segment_text=segment_text)
+
+        # Encode original image as base64
+        try:
+            import base64
+
+            image_data = image_path.read_bytes()
+            image_data_url = f"data:image/png;base64,{base64.b64encode(image_data).decode('utf-8')}"
+        except Exception as exc:
+            return {"success": False, "error": f"image encode failed: {exc}"}
+
+        # Use image-to-image endpoint with seedream model
+        payload = {
+            "model": model,
+            "prompt": translation_prompt,
+            "size": size,
+            "image": image_data_url,  # Input image for i2i (using "image" not "image_url")
+            "watermark": False,
+        }
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            logger.info("[Clapperboard] image translation request: model=%s size=%s", model, size)
+            timeout = httpx.Timeout(connect=10.0, read=180.0, write=30.0, pool=5.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(f"{base_url}/images/generations", headers=headers, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+            image_url = ((data.get("data") or [{}])[0] or {}).get("url", "")
+            if not image_url:
+                return {"success": False, "error": f"image url missing: {data}"}
+            ok = await self._download_to_file(image_url, output_path)
+            if not ok:
+                return {"success": False, "error": "download translated image failed"}
+            logger.info("[Clapperboard] image translation done: model=%s path=%s", model, output_path)
+            return {"success": True, "image_path": str(output_path), "remote_url": image_url}
+        except Exception as exc:
+            logger.warning("[Clapperboard] image translation failed: model=%s error=%s", model, exc)
+            return {"success": False, "error": str(exc)}
+
     async def _generate_scene_video(self, prompt: str, model: str, duration_sec: float, image_path: Path, output_path: Path) -> dict[str, Any]:
         api_key, base_url = self._volcengine_credentials()
         if not api_key:
@@ -734,13 +867,34 @@ class ClapperboardOrchestratorService:
         if not enabled:
             return
 
+        task_config = self._safe_read_json(self.fm.config_file(task_id), {})
+        total_duration_sec = sum(
+            max(0.0, safe_float(video.get("duration", 0.0), 0.0))
+            for video in task_config.get("videos", [])
+            if isinstance(video, dict)
+        )
+        max_scenes_info = self._resolve_max_scenes(script, config, total_duration_sec=total_duration_sec)
+        resolved_config = dict(config)
+        resolved_config.update(
+            {
+                "max_scenes_mode": max_scenes_info["mode"],
+                "resolved_max_scenes": max_scenes_info["value"],
+                "resolved_max_scenes_source": max_scenes_info["source"],
+                "script_estimated_max_scenes": max_scenes_info["script_estimate"],
+                "video_duration_sec": max_scenes_info["video_duration_sec"],
+            }
+        )
+        write_json(self.fm.clapperboard_config_file(task_id), resolved_config)
+        config = resolved_config
+
         self._write_status(task_id, state="running", phase="splitting", progress=5, message="分镜切分中")
 
-        summary, keywords, scenes = await self._split_script_to_scenes_with_llm(script)
+        summary, keywords, scenes = await self._split_script_to_scenes_with_llm(script, max_scenes=max_scenes_info["value"])
         scenes_payload = {
             "task_id": task_id,
             "summary": summary,
             "keywords": keywords,
+            "max_scenes": max_scenes_info,
             "scenes": scenes,
         }
         write_json(self.fm.clapperboard_scenes_file(task_id), scenes_payload)
@@ -816,6 +970,44 @@ class ClapperboardOrchestratorService:
         logger.info("[Clapperboard] image generation complete: %d/%d succeeded", sum(1 for item in image_items if item.get("status") == "completed"), len(image_items))
 
         write_json(self.fm.clapperboard_images_file(task_id), {"task_id": task_id, "items": image_items})
+
+        # Translate images if enabled
+        if config.get("enable_image_translation", False):
+            self._write_status(task_id, state="running", phase="image_translating", progress=38, message="图片文字翻译中")
+            scene_by_id = {str(s.get("scene_id")): s for s in scenes}
+            sem = asyncio.Semaphore(MAX_IMAGE_GENERATION_CONCURRENCY)
+
+            async def translate_one_image(item: dict[str, Any]) -> dict[str, Any]:
+                scene_id = item.get("scene_id")
+                image_path = Path(item.get("image_path", ""))
+                if item.get("status") != "completed" or not image_path.exists():
+                    return item
+                segment_text = str((scene_by_id.get(str(scene_id)) or {}).get("text", "")).strip()
+                if not segment_text:
+                    return item
+
+                async with sem:
+                    result = await self._translate_scene_image(
+                        image_path=image_path,
+                        segment_text=segment_text,
+                        model=image_model,
+                        size=image_size,
+                        output_path=image_path,  # Overwrite original
+                    )
+                    if result.get("success"):
+                        logger.info("[Clapperboard] image translated: scene=%s", scene_id)
+                        return {
+                            **item,
+                            "status": "translated",
+                            "translated": True,
+                            "translated_at": self._now(),
+                        }
+                    logger.warning("[Clapperboard] image translation failed for scene %s: %s", scene_id, result.get("error", ""))
+                    return {**item, "translation_error": result.get("error", "")}
+
+            image_items = await asyncio.gather(*(translate_one_image(item) for item in image_items))
+            write_json(self.fm.clapperboard_images_file(task_id), {"task_id": task_id, "items": image_items})
+
         # Initialize videos artifact early so manifest writing never depends on missing files.
         write_json(self.fm.clapperboard_videos_file(task_id), {"task_id": task_id, "items": []})
 
@@ -835,6 +1027,10 @@ class ClapperboardOrchestratorService:
             },
         )
 
+    # Constants for alignment
+    MAX_SCENES_FOR_LLM = 50
+    MAX_SEGMENTS_FOR_LLM = 200
+
     async def align_scene_durations(self, task_id: str, alignment_segments: list[dict[str, Any]]) -> dict[str, Any]:
         scenes_data = self._safe_read_json(self.fm.clapperboard_scenes_file(task_id), {"scenes": []})
         scenes = scenes_data.get("scenes", [])
@@ -845,19 +1041,193 @@ class ClapperboardOrchestratorService:
 
         self._write_status(task_id, state="running", phase="aligning_duration", progress=55, message="分镜时长对齐中")
 
+        # Prepare ordered segments
         ordered_segments = sorted(
             [seg for seg in alignment_segments if isinstance(seg, dict)],
             key=lambda x: (
                 int(x.get("video_index", 0) or 0),
-                self._safe_float(x.get("start_time", 0.0)),
-                self._safe_float(x.get("end_time", 0.0)),
+                safe_float(x.get("start_time", 0.0)),
+                safe_float(x.get("end_time", 0.0)),
             ),
         )
 
+        # Try LLM alignment first (if conditions met)
+        strategy = "llm_semantic"
+        if self.prompt_llm and len(scenes) <= self.MAX_SCENES_FOR_LLM and len(ordered_segments) <= self.MAX_SEGMENTS_FOR_LLM:
+            try:
+                llm_result = await self._align_scenes_with_llm(scenes, ordered_segments)
+                if llm_result:
+                    items, aligned_segments_map = llm_result
+                    out = self._build_alignment_items_from_llm(scenes, items, aligned_segments_map)
+                else:
+                    out = self._align_scenes_fallback(scenes, ordered_segments)
+                    strategy = "difflib_fallback"
+            except Exception as e:
+                logger.warning(f"LLM alignment failed: {e}")
+                out = self._align_scenes_fallback(scenes, ordered_segments)
+                strategy = "difflib_fallback"
+        else:
+            out = self._align_scenes_fallback(scenes, ordered_segments)
+            strategy = "difflib_fallback"
+
+        for idx, item in enumerate(out, start=1):
+            item["index"] = idx
+
+        payload = {
+            "task_id": task_id,
+            "strategy": strategy,
+            "source": "subtitle_alignment",
+            "items": out,
+        }
+        write_json(self.fm.clapperboard_alignment_file(task_id), payload)
+        self._write_manifest(task_id)
+        cb_cfg = read_json(self.fm.clapperboard_config_file(task_id)) if self.fm.clapperboard_config_file(task_id).exists() else {}
+        if bool(cb_cfg.get("image_only", True)):
+            self._write_status(task_id, state="completed", phase="image_ready", progress=100, message="分镜图片与时间轴已就绪", summary={"scene_total": len(out), "scene_images_done": len(out)})
+        else:
+            self._write_status(task_id, state="running", phase="video_generating", progress=68, message="分镜视频生成中", summary={"scene_total": len(out)})
+        return payload
+
+    async def _align_scenes_with_llm(
+        self,
+        scenes: list[dict[str, Any]],
+        segments: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        """使用 LLM 进行语义对齐，返回对齐结果和每场景匹配的字幕片段映射"""
+        # Load prompt template
+        alignment_prompt = load_prompt_template("scene_alignment_prompt.json")
+
+        # Prepare scenes data (compact format)
+        scenes_data = []
+        for i, scene in enumerate(scenes):
+            scenes_data.append({
+                "index": i + 1,
+                "id": scene.get("scene_id", ""),
+                "text": str(scene.get("text", ""))[:200],  # Truncate long text
+            })
+
+        # Prepare segments data (compact format)
+        segments_data = []
+        for seg in segments:
+            seg_text = str(
+                seg.get("corrected_text", "")
+                or seg.get("original_text", "")
+                or seg.get("text", "")
+            )
+            segments_data.append({
+                "id": str(seg.get("id", "")),
+                "start_time": round(safe_float(seg.get("start_time", 0.0)), 3),
+                "end_time": round(safe_float(seg.get("end_time", 0.0)), 3),
+                "text": seg_text[:150],  # Truncate long text
+            })
+
+        # Build prompt
+        import json
+        system_prompt = alignment_prompt.get("system_prompt", "")
+        user_prompt_template = alignment_prompt.get("user_prompt_template", "")
+
+        user_prompt = user_prompt_template.format(
+            scene_count=len(scenes_data),
+            scenes=json.dumps(scenes_data, ensure_ascii=False, indent=2),
+            segment_count=len(segments_data),
+            segments=json.dumps(segments_data, ensure_ascii=False, indent=2),
+            json_schema=json.dumps(alignment_prompt.get("json_schema", {}), ensure_ascii=False, indent=2),
+        )
+
+        response_format = alignment_prompt.get("response_format")
+
+        # Call LLM
+        logger.info(f"Calling LLM for scene alignment: {len(scenes_data)} scenes, {len(segments_data)} segments")
+        llm_result = await self.prompt_llm.chat_json(
+            system_prompt,
+            user_prompt,
+            response_format=response_format,
+        )
+
+        # Parse result
+        alignments = llm_result.get("alignments", [])
+        if not alignments:
+            logger.warning("LLM returned no alignments")
+            return None
+
+        # Build segment map for each scene
+        aligned_segments_map: dict[str, list[dict[str, Any]]] = {}
+        for item in alignments:
+            scene_id = str(item.get("scene_id", ""))
+            matched_ids = item.get("matched_segment_ids", [])
+            aligned_segments_map[scene_id] = [
+                seg for seg in segments if str(seg.get("id", "")) in matched_ids
+            ]
+
+        return alignments, aligned_segments_map
+
+    def _build_alignment_items_from_llm(
+        self,
+        scenes: list[dict[str, Any]],
+        llm_items: list[dict[str, Any]],
+        aligned_segments_map: dict[str, list[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        """从 LLM 对齐结果构建标准输出格式"""
+        out = []
+        for i, scene in enumerate(scenes):
+            scene_id = str(scene.get("scene_id", ""))
+            scene_text = str(scene.get("text", ""))
+
+            # Find matching LLM item
+            llm_item = next((item for item in llm_items if str(item.get("scene_id", "")) == scene_id), None)
+
+            if llm_item:
+                start_time = safe_float(llm_item.get("start_time", 0.0), 0.0)
+                end_time = safe_float(llm_item.get("end_time", start_time), start_time)
+                if end_time < start_time:
+                    end_time = start_time
+                score = 1.0  # LLM alignment assumes good match
+                source = "llm_semantic"
+            else:
+                # Fallback: even split for unmatched scenes
+                start_time = 0.0
+                end_time = 1.0
+                score = 0.0
+                source = "llm_unmatched"
+
+            assigned = aligned_segments_map.get(scene_id, [])
+
+            asr_subtitles = [
+                {
+                    "id": seg.get("id", ""),
+                    "video_index": seg.get("video_index", 0),
+                    "start_time": round(safe_float(seg.get("start_time", 0.0), 0.0), 3),
+                    "end_time": round(safe_float(seg.get("end_time", 0.0), 0.0), 3),
+                    "text": str(seg.get("corrected_text", "") or seg.get("original_text", "") or seg.get("text", "")),
+                }
+                for seg in assigned
+            ]
+            aligned_text = " ".join([str(x.get("text", "")).strip() for x in asr_subtitles if str(x.get("text", "")).strip()])
+
+            out.append({
+                "scene_id": scene_id,
+                "text": scene_text,
+                "start_time": round(start_time, 3),
+                "end_time": round(end_time, 3),
+                "duration_ms": round(max(200.0, end_time - start_time), 3),
+                "match_score": round(score, 4),
+                "alignment_source": source,
+                "aligned_asr_subtitles": asr_subtitles,
+                "aligned_asr_text": aligned_text,
+            })
+
+        return out
+
+    def _align_scenes_fallback(
+        self,
+        scenes: list[dict[str, Any]],
+        ordered_segments: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """使用 difflib 的 fallback 对齐算法（原逻辑）"""
         out: list[dict[str, Any]] = []
         if not ordered_segments:
             # fallback: evenly split by scene count
-            total_end = max((self._safe_float(s.get("end_time", 0.0)) for s in alignment_segments), default=0.0)
+            total_end = max((safe_float(s.get("end_time", 0.0)) for s in ordered_segments), default=0.0)
             per = total_end / max(1, len(scenes))
             for i, scene in enumerate(scenes):
                 start = i * per
@@ -876,108 +1246,92 @@ class ClapperboardOrchestratorService:
                         "aligned_asr_text": "",
                     }
                 )
-        else:
-            cursor = 0
-            total = len(ordered_segments)
-            for i, scene in enumerate(scenes):
-                scene_text = str(scene.get("text", ""))
-                scene_norm = self._normalize(scene_text)
-                remaining_scenes = len(scenes) - i
+            return out
 
-                if cursor >= total:
-                    last_end = self._safe_float(out[-1].get("end_time", 0.0), 0.0) if out else 0.0
-                    start_time = last_end
-                    end_time = last_end + 200.0
-                    score = 0.0
-                    assigned = []
-                    source = "segment_exhausted"
+        cursor = 0
+        total = len(ordered_segments)
+        for i, scene in enumerate(scenes):
+            scene_text = str(scene.get("text", ""))
+            scene_norm = normalize_text(scene_text)
+            remaining_scenes = len(scenes) - i
+
+            if cursor >= total:
+                last_end = safe_float(out[-1].get("end_time", 0.0), 0.0) if out else 0.0
+                start_time = last_end
+                end_time = last_end + 200.0
+                score = 0.0
+                assigned = []
+                source = "segment_exhausted"
+            else:
+                if i == len(scenes) - 1:
+                    end_idx = total - 1
+                    score = 1.0
                 else:
-                    if i == len(scenes) - 1:
-                        end_idx = total - 1
-                        score = 1.0
-                    else:
-                        max_end = max(cursor, total - remaining_scenes)
-                        best_end = cursor
-                        best_score = -1.0
-                        agg = ""
-                        target = scene_norm[:SCENE_TEXT_TRUNCATE_LEN]
-                        for end_idx in range(cursor, min(total - 1, cursor + 14, max_end) + 1):
-                            seg_norm = self._normalize(
-                                str(
-                                    ordered_segments[end_idx].get("corrected_text", "")
-                                    or ordered_segments[end_idx].get("original_text", "")
-                                    or ordered_segments[end_idx].get("text", "")
-                                )
+                    max_end = max(cursor, total - remaining_scenes)
+                    best_end = cursor
+                    best_score = -1.0
+                    agg = ""
+                    target = scene_norm[:SCENE_TEXT_TRUNCATE_LEN]
+                    for end_idx in range(cursor, min(total - 1, cursor + 14, max_end) + 1):
+                        seg_norm = normalize_text(
+                            str(
+                                ordered_segments[end_idx].get("corrected_text", "")
+                                or ordered_segments[end_idx].get("original_text", "")
+                                or ordered_segments[end_idx].get("text", "")
                             )
-                            if seg_norm:
-                                agg += seg_norm
-                            comp = agg[:SCENE_TEXT_TRUNCATE_LEN]
-                            if not target or not comp:
-                                combined = 0.0
-                            else:
-                                ratio = difflib.SequenceMatcher(None, target, comp).ratio()
-                                coverage = min(1.0, len(comp) / max(1, len(target)))
-                                combined = ratio * 0.78 + coverage * 0.22
-                            if combined > best_score:
-                                best_score = combined
-                                best_end = end_idx
-                        end_idx = best_end
-                        score = max(0.0, best_score)
+                        )
+                        if seg_norm:
+                            agg += seg_norm
+                        comp = agg[:SCENE_TEXT_TRUNCATE_LEN]
+                        if not target or not comp:
+                            combined = 0.0
+                        else:
+                            ratio = difflib.SequenceMatcher(None, target, comp).ratio()
+                            coverage = min(1.0, len(comp) / max(1, len(target)))
+                            combined = ratio * 0.78 + coverage * 0.22
+                        if combined > best_score:
+                            best_score = combined
+                            best_end = end_idx
+                    end_idx = best_end
+                    score = max(0.0, best_score)
 
-                    assigned = ordered_segments[cursor:end_idx + 1]
-                    first = assigned[0]
-                    last = assigned[-1]
-                    start_time = self._safe_float(first.get("start_time", 0.0), 0.0)
-                    end_time = self._safe_float(last.get("end_time", start_time), start_time)
-                    if end_time < start_time:
-                        end_time = start_time
-                    cursor = end_idx + 1
-                    source = "segment_window"
+                assigned = ordered_segments[cursor:end_idx + 1]
+                first = assigned[0]
+                last = assigned[-1]
+                start_time = safe_float(first.get("start_time", 0.0), 0.0)
+                end_time = safe_float(last.get("end_time", start_time), start_time)
+                if end_time < start_time:
+                    end_time = start_time
+                cursor = end_idx + 1
+                source = "segment_window"
 
-                asr_subtitles = [
-                    {
-                        "id": seg.get("id", ""),
-                        "video_index": seg.get("video_index", 0),
-                        "start_time": round(self._safe_float(seg.get("start_time", 0.0), 0.0), 3),
-                        "end_time": round(self._safe_float(seg.get("end_time", 0.0), 0.0), 3),
-                        "text": str(seg.get("corrected_text", "") or seg.get("original_text", "") or seg.get("text", "")),
-                    }
-                    for seg in assigned
-                ]
-                aligned_text = " ".join([str(x.get("text", "")).strip() for x in asr_subtitles if str(x.get("text", "")).strip()])
-                duration_ms = max(200.0, end_time - start_time)
-                out.append(
-                    {
-                        "scene_id": scene.get("scene_id"),
-                        "index": scene.get("index", i + 1),
-                        "text": scene_text,
-                        "start_time": round(start_time, 3),
-                        "end_time": round(end_time, 3),
-                        "duration_ms": round(duration_ms, 3),
-                        "match_score": round(score, 4),
-                        "alignment_source": source,
-                        "aligned_asr_subtitles": asr_subtitles,
-                        "aligned_asr_text": aligned_text,
-                    }
-                )
+            asr_subtitles = [
+                {
+                    "id": seg.get("id", ""),
+                    "video_index": seg.get("video_index", 0),
+                    "start_time": round(safe_float(seg.get("start_time", 0.0), 0.0), 3),
+                    "end_time": round(safe_float(seg.get("end_time", 0.0), 0.0), 3),
+                    "text": str(seg.get("corrected_text", "") or seg.get("original_text", "") or seg.get("text", "")),
+                }
+                for seg in assigned
+            ]
+            aligned_text = " ".join([str(x.get("text", "")).strip() for x in asr_subtitles if str(x.get("text", "")).strip()])
+            duration_ms = max(200.0, end_time - start_time)
+            out.append(
+                {
+                    "scene_id": scene.get("scene_id"),
+                    "text": scene_text,
+                    "start_time": round(start_time, 3),
+                    "end_time": round(end_time, 3),
+                    "duration_ms": round(duration_ms, 3),
+                    "match_score": round(score, 4),
+                    "alignment_source": source,
+                    "aligned_asr_subtitles": asr_subtitles,
+                    "aligned_asr_text": aligned_text,
+                }
+            )
 
-        for idx, item in enumerate(out, start=1):
-            item["index"] = idx
-
-        payload = {
-            "task_id": task_id,
-            "strategy": "hybrid_local_first",
-            "source": "subtitle_alignment",
-            "items": out,
-        }
-        write_json(self.fm.clapperboard_alignment_file(task_id), payload)
-        self._write_manifest(task_id)
-        cb_cfg = read_json(self.fm.clapperboard_config_file(task_id)) if self.fm.clapperboard_config_file(task_id).exists() else {}
-        if bool(cb_cfg.get("image_only", True)):
-            self._write_status(task_id, state="completed", phase="image_ready", progress=100, message="分镜图片与时间轴已就绪", summary={"scene_total": len(out), "scene_images_done": len(out)})
-        else:
-            self._write_status(task_id, state="running", phase="video_generating", progress=68, message="分镜视频生成中", summary={"scene_total": len(out)})
-        return payload
+        return out
 
     async def generate_scene_videos(self, task_id: str) -> dict[str, Any]:
         align = self._safe_read_json(self.fm.clapperboard_alignment_file(task_id), {"items": []})
@@ -990,7 +1344,7 @@ class ClapperboardOrchestratorService:
 
         ordered_scenes = sorted(
             align.get("items", []),
-            key=lambda x: (self._safe_float(x.get("start_time", 0.0)), int(x.get("index", 0) or 0)),
+            key=lambda x: (safe_float(x.get("start_time", 0.0)), int(x.get("index", 0) or 0)),
         )
 
         concurrency_cfg = int(cb_cfg.get("video_concurrency", 2) or 2)
@@ -999,7 +1353,7 @@ class ClapperboardOrchestratorService:
 
         async def process_scene(scene: dict[str, Any]) -> dict[str, Any]:
             scene_id = str(scene.get("scene_id"))
-            raw_duration_sec = max(0.2, self._safe_float(scene.get("duration_ms", 0.0)) / 1000.0)
+            raw_duration_sec = max(0.2, safe_float(scene.get("duration_ms", 0.0)) / 1000.0)
             rounded_duration_sec = float(max(4, int(math.ceil(raw_duration_sec))))
             clip_plan = self._build_video_clip_plan(raw_duration_sec)
             image_path = Path(image_by_scene.get(scene_id, {}).get("image_path", ""))
@@ -1183,7 +1537,7 @@ class ClapperboardOrchestratorService:
             video_items.append(target)
 
         video_path = self.fm.clapperboard_videos_dir(task_id) / f"{scene_id}.mp4"
-        raw_duration_sec = max(0.2, self._safe_float(scene.get("duration_ms", 0.0)) / 1000.0)
+        raw_duration_sec = max(0.2, safe_float(scene.get("duration_ms", 0.0)) / 1000.0)
         rounded_duration_sec = float(max(4, int(math.ceil(raw_duration_sec))))
         clip_plan = self._build_video_clip_plan(raw_duration_sec)
         video_prompt = str((video_prompt_by_scene.get(scene_id) or {}).get("video_prompt", target.get("video_prompt", ""))).strip()
@@ -1255,6 +1609,7 @@ class ClapperboardOrchestratorService:
         videos = read_json(self.fm.clapperboard_videos_file(task_id)) if self.fm.clapperboard_videos_file(task_id).exists() else {"items": []}
         cb_cfg = self._safe_read_json(self.fm.clapperboard_config_file(task_id))
         pip_mode = str(cb_cfg.get("pip_mode", "pip"))
+        image_only = bool(cb_cfg.get("image_only", True))
         image_by_scene = {str(v.get("scene_id")): v for v in images.get("items", [])}
         video_by_scene = {str(v.get("scene_id")): v for v in videos.get("items", [])}
 
@@ -1262,35 +1617,48 @@ class ClapperboardOrchestratorService:
         for item in align.get("items", []):
             scene_id = str(item.get("scene_id", ""))
             image_src = str((image_by_scene.get(scene_id) or {}).get("image_path", ""))
-            video_src = str((video_by_scene.get(scene_id) or {}).get("video_path", ""))
+            video_obj = video_by_scene.get(scene_id) or {}
+            video_src = str(video_obj.get("video_path", ""))
 
-            track_type = "image_pip"
-            src = image_src
-            if pip_mode != "image" and video_src and Path(video_src).exists():
-                track_type = "video_pip"
-                src = video_src
-
-            if not src:
-                continue
-            start_ms = self._safe_float(item.get("start_time", 0.0))
-            end_ms = self._safe_float(item.get("end_time", start_ms))
+            start_ms = safe_float(item.get("start_time", 0.0))
+            end_ms = safe_float(item.get("end_time", start_ms))
             if end_ms < start_ms:
                 end_ms = start_ms
-            duration_ms = max(200.0, end_ms - start_ms)
-            # In image mode, cap duration at 5 seconds
-            if track_type == "image_pip" and pip_mode == "image":
-                duration_ms = min(duration_ms, MAX_IMAGE_MODE_DURATION_MS)
-            start_frame = int(round(start_ms * fps / 1000.0))
-            duration_frames = max(1, int(round(duration_ms * fps / 1000.0)))
-            out.append(
-                {
-                    "id": f"pip_{scene_id}",
-                    "type": track_type,
-                    "src": src,
-                    "start_frame": start_frame,
-                    "duration_frames": duration_frames,
-                    "scene_id": scene_id,
-                    "pip_mode": pip_mode,
-                }
-            )
+
+            # 图片条目 —— 始终输出
+            if image_src:
+                img_duration_ms = max(200.0, end_ms - start_ms)
+                if pip_mode == "image":
+                    img_duration_ms = min(img_duration_ms, MAX_IMAGE_MODE_DURATION_MS)
+                start_frame = int(round(start_ms * fps / 1000.0))
+                duration_frames = max(1, int(round(img_duration_ms * fps / 1000.0)))
+                out.append(
+                    {
+                        "id": f"pip_{scene_id}_img",
+                        "type": "image_pip",
+                        "src": image_src,
+                        "start_frame": start_frame,
+                        "duration_frames": duration_frames,
+                        "scene_id": scene_id,
+                        "pip_mode": pip_mode,
+                    }
+                )
+
+            # 视频条目 —— 未勾选仅图片时输出，使用实际时长
+            if not image_only and video_src and Path(video_src).exists():
+                actual_ms = float(video_obj.get("actual_duration_ms", 5000.0) or 5000.0)
+                vid_duration_ms = max(200.0, actual_ms)
+                start_frame = int(round(start_ms * fps / 1000.0))
+                duration_frames = max(1, int(round(vid_duration_ms * fps / 1000.0)))
+                out.append(
+                    {
+                        "id": f"pip_{scene_id}_vid",
+                        "type": "video_pip",
+                        "src": video_src,
+                        "start_frame": start_frame,
+                        "duration_frames": duration_frames,
+                        "scene_id": scene_id,
+                        "pip_mode": pip_mode,
+                    }
+                )
         return out

@@ -6,8 +6,20 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class CoverOptions(BaseModel):
+    """独立封面生成配置（不依赖场记板）"""
+    enabled: bool = Field(default=False, description="是否生成封面")
+    title: str = Field(default="", description="封面标题，为空时自动生成")
+    keyword: str = Field(default="", description="高亮关键字（色号 #00F8FD），为空时从标题中自动提取")
+    use_script_cover: bool = Field(default=False, description="是否根据文案内容提取关键词增强封面 prompt")
+    image_model: str = Field(default="", description="图像生成模型，为空时用系统默认")
+    frame_ms: int = Field(default=30, ge=1, le=5000, description="封面在主轨道的持续时长（毫秒），默认 30ms（≈1帧@30fps）")
+
+
 class ClapperboardOptions(BaseModel):
     enabled: bool = Field(default=False, description="是否启用 clapperboard 分镜生成")
+    max_scenes_mode: Literal["auto", "manual"] = Field(default="auto", description="分镜数量模式: auto=自动估算, manual=手动指定")
+    max_scenes: int = Field(default=12, ge=4, le=24, description="最大分镜数")
     image_only: bool = Field(default=True, description="是否仅使用分镜图片，不生成分镜视频")
     aspect_ratio: str = Field(default="9:16", description="分镜素材比例")
     image_size: str = Field(default="2K", description="分镜图片规格")
@@ -23,6 +35,7 @@ class ClapperboardOptions(BaseModel):
     pip_margin_right: int = Field(default=48, ge=0)
     pip_margin_bottom: int = Field(default=48, ge=0)
     pip_mode: str = Field(default="pip", description="画中画模式: pip=跟随字幕时长, image=配图模式(最大5秒)")
+    enable_image_translation: bool = Field(default=False, description="是否翻译图片文字为中文")
 
 
 class TaskCreateRequest(BaseModel):
@@ -58,6 +71,10 @@ class TaskCreateRequest(BaseModel):
     clapperboard: ClapperboardOptions = Field(
         default_factory=ClapperboardOptions,
         description="clapperboard 配置"
+    )
+    cover: CoverOptions = Field(
+        default_factory=CoverOptions,
+        description="独立封面生成配置"
     )
 
 
@@ -124,3 +141,21 @@ class ClapperboardStatusResponse(BaseModel):
     progress: int
     message: str | None = None
     summary: dict = Field(default_factory=dict)
+
+
+class CoverUploadResponse(BaseModel):
+    task_id: str
+    plate_path: str
+    filename: str
+
+
+class CoverStatusResponse(BaseModel):
+    task_id: str
+    enabled: bool
+    status: str
+    title: str | None = None
+    keyword: str | None = None
+    mode: str | None = None  # "t2i" | "i2i"
+    prompt: str | None = None
+    cover_path: str | None = None
+    error: str | None = None

@@ -10,8 +10,11 @@ from app.config import load_prompt_template, load_transition_config
 from app.services.llm_service import LLMService
 from app.utils.prompt_builder import build_prompt
 from app.utils.llm_json_compressor_v2 import compress_for_llm
+from app.utils.text_utils import is_low_sentence_coverage, split_script_paragraphs
 
 logger = logging.getLogger(__name__)
+
+MIN_CORRECTION_TEXT_COVERAGE = 0.6
 
 
 class VibeEditingService:
@@ -23,14 +26,77 @@ class VibeEditingService:
         self.llm_service = llm_service
 
     @staticmethod
-    def _split_script_paragraphs(script: str) -> list[str]:
-        """将脚本分割成段落"""
-        paragraphs = [p.strip() for p in script.splitlines() if p.strip()]
-        if paragraphs:
-            return paragraphs
-        # Fallback for single-line scripts
-        tmp = script.replace("！", "！\n").replace("？", "？\n").replace("。", "。\n")
-        return [p.strip() for p in tmp.splitlines() if p.strip()]
+    def _build_passthrough_correction_video_item(
+        source_item: dict[str, Any],
+        corrected_merged_text: str = "",
+    ) -> dict[str, Any]:
+        raw_video_index = source_item.get("video_index", -1)
+        try:
+            video_index = int(raw_video_index)
+        except (TypeError, ValueError):
+            video_index = -1
+
+        merged_text = str(source_item.get("merged_text", "") or "")
+        utterances = source_item.get("utterances", []) or []
+
+        sentences: list[dict[str, Any]] = []
+        for utterance in utterances:
+            text = str(utterance.get("text", "") or "").strip()
+            if not text:
+                continue
+            sentence_index = len(sentences)
+            sentences.append(
+                {
+                    "id": f"{video_index}-{sentence_index}",
+                    "video_index": video_index,
+                    "sentence_index": sentence_index,
+                    "original_text": text,
+                    "corrected_text": text,
+                    "marks": [{"type": "fallback_passthrough", "suggestion": "correct"}],
+                }
+            )
+
+        if not sentences and merged_text.strip():
+            sentences.append(
+                {
+                    "id": f"{video_index}-0",
+                    "video_index": video_index,
+                    "sentence_index": 0,
+                    "original_text": merged_text.strip(),
+                    "corrected_text": merged_text.strip(),
+                    "marks": [{"type": "fallback_passthrough", "suggestion": "correct"}],
+                }
+            )
+
+        return {
+            "video_index": video_index,
+            "merged_text": merged_text,
+            "corrected_merged_text": corrected_merged_text or merged_text,
+            "sentences": sentences,
+        }
+
+    @staticmethod
+    def _has_low_sentence_text_coverage(video_item: dict[str, Any]) -> bool:
+        reference_text = str(
+            video_item.get("corrected_merged_text", "")
+            or video_item.get("merged_text", "")
+            or ""
+        )
+        normalized_reference = "".join(reference_text.split())
+        if not normalized_reference:
+            return False
+
+        sentence_text = "".join(
+            str(sentence.get("corrected_text", "") or sentence.get("original_text", "") or "")
+            for sentence in (video_item.get("sentences", []) or [])
+            if isinstance(sentence, dict)
+        )
+        normalized_sentence_text = "".join(sentence_text.split())
+        if not normalized_sentence_text:
+            return True
+
+        coverage = len(normalized_sentence_text) / max(1, len(normalized_reference))
+        return coverage < MIN_CORRECTION_TEXT_COVERAGE
 
     async def process(
         self,
@@ -47,7 +113,7 @@ class VibeEditingService:
         Returns:
             包含segment_sorting、correction、chapters的字典
         """
-        paragraphs = self._split_script_paragraphs(script)
+        paragraphs = split_script_paragraphs(script)
         
         if not utterances_by_video:
             return self._create_empty_result(paragraphs)
@@ -155,16 +221,64 @@ class VibeEditingService:
             # 如果没有校正结果，创建基础结构
             utterances_by_video = self._create_basic_utterances(original_utterances)
 
-        # 确保每个sentence有正确的ID和video_index
+        source_by_video: dict[int, dict[str, Any]] = {}
+        for i, item in enumerate(original_utterances):
+            raw_video_index = item.get("video_index", i)
+            try:
+                source_by_video[int(raw_video_index)] = item
+            except (TypeError, ValueError):
+                continue
+
+        guarded_utterances_by_video: list[dict[str, Any]] = []
+        for i, video_item in enumerate(utterances_by_video):
+            raw_video_index = video_item.get("video_index", i)
+            try:
+                video_index = int(raw_video_index)
+            except (TypeError, ValueError):
+                video_index = i
+            source_item = source_by_video.get(video_index, {})
+            expected_count = len(source_item.get("utterances", []) or []) if isinstance(source_item, dict) else 0
+            actual_count = len(video_item.get("sentences", []) or [])
+
+            if is_low_sentence_coverage(expected_count, actual_count) or self._has_low_sentence_text_coverage(video_item):
+                guarded_utterances_by_video.append(
+                    self._build_passthrough_correction_video_item(
+                        source_item,
+                        corrected_merged_text=str(video_item.get("corrected_merged_text", "") or ""),
+                    )
+                )
+                logger.warning(
+                    "[VibeEditing] Low correction coverage, fallback to ASR passthrough: video=%s expected=%d actual=%d",
+                    video_index,
+                    expected_count,
+                    actual_count,
+                )
+                continue
+
+            guarded_utterances_by_video.append(video_item)
+
+        utterances_by_video = guarded_utterances_by_video
+
+        # 确保每个sentence有正确的字段（处理LLM省略字段的情况）
         for video_item in utterances_by_video:
             video_index = int(video_item.get("video_index", -1))
+            # 如果 corrected_merged_text 省略，使用 merged_text
+            if "corrected_merged_text" not in video_item:
+                video_item["corrected_merged_text"] = video_item.get("merged_text", "")
+
             for sentence_index, sentence in enumerate(video_item.get("sentences", [])):
+                # 补全 video_index 和 sentence_index
                 sentence["video_index"] = video_index
                 sentence["sentence_index"] = sentence_index
-                sentence["id"] = f"{video_index}-{sentence_index}"
+                # 补全 id（如果省略或格式不正确）
+                if not sentence.get("id") or "-" not in str(sentence.get("id", "")):
+                    sentence["id"] = f"{video_index}-{sentence_index}"
                 # 确保marks字段存在
                 if "marks" not in sentence:
                     sentence["marks"] = []
+                # 如果 corrected_text 省略，使用 original_text
+                if "corrected_text" not in sentence:
+                    sentence["corrected_text"] = sentence.get("original_text", "")
 
         # 构建sorted_utterances（按paragraph_index排序）
         sorted_utterances = []

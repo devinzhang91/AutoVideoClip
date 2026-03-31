@@ -58,7 +58,6 @@ class AudioService:
                 logger.warning("ffprobe failed: %s", media_path)
                 return 0.0
             duration = float(proc.stdout.strip())
-            pass  # duration logged at info level above
             return duration
         except ValueError as exc:
             logger.error("probe_duration parse failed: media_path=%s stdout=%s", media_path, proc.stdout if proc else "n/a")

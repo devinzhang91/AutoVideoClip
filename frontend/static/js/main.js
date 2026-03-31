@@ -1,10 +1,11 @@
 import {
   createTask, uploadFiles, processTask, fetchStatus, fetchArtifacts,
+  uploadCoverPlate,
   fetchServiceStatus, stopService, clearService, restoreSession,
   fetchPreviewInfo, startPreview, renderVideo,
   exportJianyingDraft, exportFfmpegVideo, fetchExportStatus,
-  regenerateClapperboardImage, regenerateClapperboardVideo, regenerateClapperboardCover
-} from './api.js';
+  regenerateClapperboardImage, regenerateClapperboardVideo
+} from './api.js?v=20260330_1';
 import { formatStatus, renderAsrList, renderLlmList, renderChapters, renderClapperboard } from './ui.js';
 import { renderTimeline } from './timeline.js';
 import { initSettings } from './settings.js';
@@ -15,11 +16,8 @@ const state = {
   poller: null,
   artifacts: null,
   llmShowModifiedOnly: true,
-  currentStep: "",
-  stepProgress: 0,
   preview: { projectDir: "", previewUrl: "", isRunning: false },
   serviceState: "idle", // "idle" | "running" | "completed"
-  isVibeMode: false,
 };
 
 // ========== DOM 元素引用 ==========
@@ -32,11 +30,22 @@ function getElements() {
     enableChapters: document.getElementById("enableChapters"),
     enableClapperboard: document.getElementById("enableClapperboard"),
     clapperboardOptions: document.getElementById("clapperboardOptions"),
+    enableCover: document.getElementById("enableCover"),
+    coverOptions: document.getElementById("coverOptions"),
+    coverTitle: document.getElementById("coverTitle"),
+    coverKeyword: document.getElementById("coverKeyword"),
+    coverUseScript: document.getElementById("coverUseScript"),
+    coverImageModel: document.getElementById("coverImageModel"),
+    coverPlate: document.getElementById("coverPlate"),
+    clapperMaxScenesMode: document.getElementById("clapperMaxScenesMode"),
+    clapperMaxScenes: document.getElementById("clapperMaxScenes"),
+    clapperMaxScenesHint: document.getElementById("clapperMaxScenesHint"),
     clapperPromptStyle: document.getElementById("clapperPromptStyle"),
     clapperImageOnly: document.getElementById("clapperImageOnly"),
     clapperImageMode: document.getElementById("clapperImageMode"),
     clapperImageModel: document.getElementById("clapperImageModel"),
     clapperVideoModel: document.getElementById("clapperVideoModel"),
+    clapperImageTranslation: document.getElementById("clapperImageTranslation"),
     pauseThreshold: document.getElementById("pauseThreshold"),
     safetyMargin: document.getElementById("safetyMargin"),
     // 按钮
@@ -59,9 +68,9 @@ function getElements() {
     chaptersList: document.getElementById("chaptersList"),
     timelineView: document.getElementById("timelineView"),
     clapperboardStatus: document.getElementById("clapperboardStatus"),
-    clapperboardCover: document.getElementById("clapperboardCover"),
     clapperboardList: document.getElementById("clapperboardList"),
-    regenCoverBtn: document.getElementById("regenCoverBtn"),
+    coverStatus: document.getElementById("coverStatus"),
+    coverResult: document.getElementById("coverResult"),
     previewFrame: document.getElementById("previewFrame"),
     previewStatusDot: document.getElementById("previewStatusDot"),
     previewStatusText: document.getElementById("previewStatusText"),
@@ -102,6 +111,84 @@ function getElements() {
 // ========== UI 更新 ==========
 function setStatus(els, text, progress = null) {
   els.status.innerHTML = text;
+}
+
+function buildClapperboardConfig(els, enableClapperboard) {
+  const maxScenesMode = els.clapperMaxScenesMode?.value === "manual" ? "manual" : "auto";
+  const rawMaxScenes = parseInt(els.clapperMaxScenes?.value || "12", 10);
+  const maxScenes = Number.isFinite(rawMaxScenes) ? Math.min(24, Math.max(4, rawMaxScenes)) : 12;
+
+  return {
+    enabled: enableClapperboard,
+    max_scenes_mode: maxScenesMode,
+    max_scenes: maxScenes,
+    image_only: els.clapperImageOnly ? els.clapperImageOnly.checked : true,
+    prompt_style: els.clapperPromptStyle?.value || "扁平矢量",
+    image_model: (els.clapperImageModel?.value || "").trim() || "doubao-seedream-4-5-251128",
+    video_model: (els.clapperVideoModel?.value || "").trim() || "doubao-seedance-1-5-pro-251215",
+    enable_cover: true,
+    aspect_ratio: "9:16",
+    image_size: "2K",
+    pip_position: "bottom-right",
+    pip_scale: 0.24,
+    pip_margin_right: 48,
+    pip_margin_bottom: 48,
+    pip_mode: els.clapperImageMode?.checked ? "image" : "pip",
+    enable_image_translation: els.clapperImageTranslation ? els.clapperImageTranslation.checked : false,
+  };
+}
+
+function buildCoverConfig(els, enableCover) {
+  return {
+    enabled: enableCover,
+    title: (els.coverTitle?.value || "").trim(),
+    keyword: (els.coverKeyword?.value || "").trim(),
+    use_script_cover: els.coverUseScript ? els.coverUseScript.checked : false,
+    image_model: (els.coverImageModel?.value || "").trim() || "doubao-seedream-4-5-251128",
+    frame_ms: 30,
+  };
+}
+
+function renderCover(artifacts, els) {
+  const cover = artifacts?.cover || {};
+  if (!cover || !cover.enabled) {
+    if (els.coverStatus) els.coverStatus.textContent = "未启用封面";
+    if (els.coverResult) els.coverResult.innerHTML = "-";
+    return;
+  }
+
+  const status = cover.status || "pending";
+  const modeText = cover.mode === "i2i" ? "图生图" : cover.mode === "t2i" ? "文生图" : "-";
+  const title = cover.title || "-";
+  const keyword = cover.keyword || "-";
+  const prompt = cover.prompt || "";
+  const coverPath = cover.cover_path || "";
+
+  if (els.coverStatus) {
+    els.coverStatus.textContent = `状态: ${status} | 模式: ${modeText} | 标题: ${title}`;
+  }
+  if (els.coverResult) {
+    const imageUrl = coverPath ? `http://localhost:5481/api/tasks/${encodeURIComponent(state.taskId)}/cover/image?t=${Date.now()}` : "";
+    const promptEscaped = (prompt || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    els.coverResult.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div><strong>关键词:</strong> ${keyword}</div>
+        <div style="word-break:break-all;"><strong>Prompt:</strong> ${promptEscaped || "-"}</div>
+        ${imageUrl ? `<img src="${imageUrl}" alt="cover" style="max-width:220px;border-radius:8px;border:1px solid #d0d7de;" />` : ""}
+      </div>
+    `;
+  }
+}
+
+function syncClapperboardMaxScenesMode(els) {
+  if (!els.clapperMaxScenesMode || !els.clapperMaxScenes) return;
+  const isManual = els.clapperMaxScenesMode.value === "manual";
+  els.clapperMaxScenes.disabled = !isManual;
+  if (els.clapperMaxScenesHint) {
+    els.clapperMaxScenesHint.textContent = isManual
+      ? "手动模式下固定使用该值"
+      : "自动模式下按文案长度和视频时长动态调整";
+  }
 }
 
 async function updateServiceStatusUI() {
@@ -299,7 +386,8 @@ async function restoreSessionState() {
             renderLlmPanel(els);
             renderChapters(state.artifacts, els.chaptersList);
             renderTimeline(state.artifacts, els.timelineView, els.timelineTooltip);
-            renderClapperboard(state.taskId, state.artifacts, els.clapperboardStatus, els.clapperboardCover, els.clapperboardList);
+            renderCover(state.artifacts, els);
+            renderClapperboard(state.taskId, state.artifacts, els.clapperboardStatus, els.clapperboardList);
           }
           
           // 恢复任务状态显示
@@ -377,8 +465,6 @@ function startPolling(els, taskId) {
     try {
       // 查询任务状态
       const st = await fetchStatus(taskId);
-      state.currentStep = st.step;
-      state.stepProgress = st.progress;
       els.status.innerHTML = formatStatus(st);
       
       // 任务完成或失败
@@ -412,145 +498,76 @@ async function refreshArtifacts(els) {
     renderLlmPanel(els);
     renderChapters(state.artifacts, els.chaptersList);
     renderTimeline(state.artifacts, els.timelineView, els.timelineTooltip);
-    renderClapperboard(state.taskId, state.artifacts, els.clapperboardStatus, els.clapperboardCover, els.clapperboardList);
+    renderCover(state.artifacts, els);
+    renderClapperboard(state.taskId, state.artifacts, els.clapperboardStatus, els.clapperboardList);
   } catch (err) {
     console.error("[refreshArtifacts] error:", err);
+  }
+}
+
+// ========== 共享的任务启动逻辑 ==========
+async function _startTask(els, vibeMode) {
+  const files = els.videos.files;
+  const script = els.script.value.trim();
+  const smartEditingStrategy = els.smartEditingStrategy ? els.smartEditingStrategy.value : "none";
+  const enableChapters = els.enableChapters ? els.enableChapters.checked : true;
+  const enableClapperboard = els.enableClapperboard ? els.enableClapperboard.checked : false;
+  const enableCover = els.enableCover ? els.enableCover.checked : false;
+  const pauseThreshold = els.pauseThreshold ? parseFloat(els.pauseThreshold.value) || 0.8 : 0.8;
+  const safetyMargin = els.safetyMargin ? parseFloat(els.safetyMargin.value) || 0.1 : 0.1;
+  const clapperboardCfg = buildClapperboardConfig(els, enableClapperboard);
+  const coverCfg = buildCoverConfig(els, enableCover);
+
+  if (!files.length) { alert("请上传视频文件"); return; }
+  if (!script) { alert("请输入视频文案"); return; }
+
+  const serviceStatus = await fetchServiceStatus();
+  if (serviceStatus.state !== "idle") {
+    alert(`当前状态: ${serviceStatus.state}\n请等待或清除当前任务后再开始新任务。`);
+    return;
+  }
+
+  if (vibeMode) {
+    if (!confirm("🎵 Vibe模式\n\n将使用单次LLM请求完成：\n• 片段排序\n• 文本校正\n• 章节分段\n\n确认开始Vibe剪辑？")) {
+      return;
+    }
+  }
+
+  els.startBtn.disabled = true;
+  if (els.vibeBtn) els.vibeBtn.disabled = true;
+  setStatus(els, vibeMode ? "创建Vibe任务中..." : "创建任务中...", 5);
+
+  try {
+    const task = await createTask(script, smartEditingStrategy, vibeMode, enableChapters, pauseThreshold, safetyMargin, enableClapperboard, clapperboardCfg, coverCfg);
+    state.taskId = task.task_id;
+    await uploadFiles(state.taskId, files);
+
+    const plateFile = els.coverPlate?.files?.[0];
+    if (enableCover && plateFile) {
+      await uploadCoverPlate(state.taskId, plateFile);
+    }
+    setStatus(els, vibeMode ? "已上传，启动Vibe处理..." : "已上传，启动处理...", 10);
+
+    await processTask(state.taskId);
+
+    state.serviceState = "running";
+    await updateServiceStatusUI();
+    startPolling(els, state.taskId);
+  } catch (err) {
+    alert(`${vibeMode ? "Vibe启动" : "启动"}失败: ${err.message}`);
+    state.serviceState = "idle";
+    await updateServiceStatusUI();
   }
 }
 
 // ========== 事件处理 ==========
 function initEventHandlers(els) {
   // 开始任务
-  els.startBtn.addEventListener("click", async () => {
-    const files = els.videos.files;
-    const script = els.script.value.trim();
-    const smartEditingStrategy = els.smartEditingStrategy ? els.smartEditingStrategy.value : "none";
-    const enableChapters = els.enableChapters ? els.enableChapters.checked : true;
-    const enableClapperboard = els.enableClapperboard ? els.enableClapperboard.checked : false;
-    const pauseThreshold = els.pauseThreshold ? parseFloat(els.pauseThreshold.value) || 0.8 : 0.8;
-    const safetyMargin = els.safetyMargin ? parseFloat(els.safetyMargin.value) || 0.1 : 0.1;
-    const clapperboardCfg = {
-      enabled: enableClapperboard,
-      image_only: els.clapperImageOnly ? els.clapperImageOnly.checked : true,
-      prompt_style: els.clapperPromptStyle?.value || "扁平矢量",
-      image_model: (els.clapperImageModel?.value || "").trim() || "doubao-seedream-4-5-251128",
-      video_model: (els.clapperVideoModel?.value || "").trim() || "doubao-seedance-1-5-pro-251215",
-      enable_cover: true,
-      aspect_ratio: "9:16",
-      image_size: "2K",
-      pip_position: "bottom-right",
-      pip_scale: 0.24,
-      pip_margin_right: 48,
-      pip_margin_bottom: 48,
-      pip_mode: els.clapperImageMode?.checked ? "image" : "pip",
-    };
-    
-    if (!files.length) { alert("请上传视频文件"); return; }
-    if (!script) { alert("请输入视频文案"); return; }
-    
-    // 再次检查服务状态
-    const serviceStatus = await fetchServiceStatus();
-    if (serviceStatus.state !== "idle") {
-      alert(`当前状态: ${serviceStatus.state}\n请等待或清除当前任务后再开始新任务。`);
-      return;
-    }
-    
-    // 立即禁用两个按钮，防止重复点击
-    els.startBtn.disabled = true;
-    if (els.vibeBtn) els.vibeBtn.disabled = true;
-    setStatus(els, "创建任务中...", 5);
-    
-    try {
-      const task = await createTask(script, smartEditingStrategy, false, enableChapters, pauseThreshold, safetyMargin, enableClapperboard, clapperboardCfg);
-      state.taskId = task.task_id;
-      await uploadFiles(state.taskId, files);
-      setStatus(els, "已上传，启动处理...", 10);
-      
-      // 启动异步任务
-      await processTask(state.taskId);
-      
-      // 更新状态为运行中
-      state.serviceState = "running";
-      await updateServiceStatusUI();
-      
-      // 开始轮询
-      startPolling(els, state.taskId);
-    } catch (err) {
-      alert(`启动失败: ${err.message}`);
-      state.serviceState = "idle";
-      await updateServiceStatusUI();
-    }
-  });
+  els.startBtn.addEventListener("click", () => _startTask(els, false));
 
   // Vibe模式按钮
   if (els.vibeBtn) {
-    els.vibeBtn.addEventListener("click", async () => {
-      const files = els.videos.files;
-      const script = els.script.value.trim();
-      const smartEditingStrategy = els.smartEditingStrategy ? els.smartEditingStrategy.value : "none";
-      const enableChapters = els.enableChapters ? els.enableChapters.checked : true;
-      const enableClapperboard = els.enableClapperboard ? els.enableClapperboard.checked : false;
-      const pauseThreshold = els.pauseThreshold ? parseFloat(els.pauseThreshold.value) || 0.8 : 0.8;
-      const safetyMargin = els.safetyMargin ? parseFloat(els.safetyMargin.value) || 0.1 : 0.1;
-      const clapperboardCfg = {
-        enabled: enableClapperboard,
-        image_only: els.clapperImageOnly ? els.clapperImageOnly.checked : true,
-        prompt_style: els.clapperPromptStyle?.value || "扁平矢量",
-        image_model: (els.clapperImageModel?.value || "").trim() || "doubao-seedream-4-5-251128",
-        video_model: (els.clapperVideoModel?.value || "").trim() || "doubao-seedance-1-5-pro-251215",
-        enable_cover: true,
-        aspect_ratio: "9:16",
-        image_size: "2K",
-        pip_position: "bottom-right",
-        pip_scale: 0.24,
-        pip_margin_right: 48,
-        pip_margin_bottom: 48,
-        pip_mode: els.clapperImageMode?.checked ? "image" : "pip",
-      };
-      
-      if (!files.length) { alert("请上传视频文件"); return; }
-      if (!script) { alert("请输入视频文案"); return; }
-      
-      // 再次检查服务状态
-      const serviceStatus = await fetchServiceStatus();
-      if (serviceStatus.state !== "idle") {
-        alert(`当前状态: ${serviceStatus.state}\n请等待或清除当前任务后再开始新任务。`);
-        return;
-      }
-      
-      // 确认使用Vibe模式
-      if (!confirm("🎵 Vibe模式\n\n将使用单次LLM请求完成：\n• 片段排序\n• 文本校正\n• 章节分段\n\n确认开始Vibe剪辑？")) {
-        return;
-      }
-      
-      els.vibeBtn.disabled = true;
-      els.startBtn.disabled = true;
-      setStatus(els, "创建Vibe任务中...", 5);
-      
-      try {
-        // vibeMode = true, enableChapters = enableChapters
-        const task = await createTask(script, smartEditingStrategy, true, enableChapters, pauseThreshold, safetyMargin, enableClapperboard, clapperboardCfg);
-        state.taskId = task.task_id;
-        state.isVibeMode = true;
-        await uploadFiles(state.taskId, files);
-        setStatus(els, "已上传，启动Vibe处理...", 10);
-        
-        // 启动异步任务
-        await processTask(state.taskId);
-        
-        // 更新状态为运行中
-        state.serviceState = "running";
-        await updateServiceStatusUI();
-        
-        // 开始轮询
-        startPolling(els, state.taskId);
-      } catch (err) {
-        alert(`Vibe启动失败: ${err.message}`);
-        state.serviceState = "idle";
-        state.isVibeMode = false;
-        await updateServiceStatusUI();
-      }
-    });
+    els.vibeBtn.addEventListener("click", () => _startTask(els, true));
   } else {
     console.warn("[init] vibeBtn not found in DOM");
   }
@@ -622,8 +639,6 @@ function initEventHandlers(els) {
         state.serviceState = "idle";
         state.taskId = "";
         state.artifacts = null;
-        state.currentStep = "";
-        state.stepProgress = 0;
         state.isVibeMode = false;
         
         // 清空输入
@@ -638,7 +653,6 @@ function initEventHandlers(els) {
         els.chaptersList.innerHTML = "";
         els.timelineView.innerHTML = "";
         els.clapperboardList.innerHTML = "";
-        els.clapperboardCover.innerHTML = "";
         els.clapperboardStatus.textContent = "未启用 Clapperboard";
         
         await updateServiceStatusUI();
@@ -745,9 +759,23 @@ function initEventHandlers(els) {
   if (els.enableClapperboard && els.clapperboardOptions) {
     const sync = () => {
       els.clapperboardOptions.style.display = els.enableClapperboard.checked ? "block" : "none";
+      syncClapperboardMaxScenesMode(els);
     };
     sync();
     els.enableClapperboard.addEventListener("change", sync);
+  }
+
+  if (els.enableCover && els.coverOptions) {
+    const syncCover = () => {
+      els.coverOptions.style.display = els.enableCover.checked ? "block" : "none";
+    };
+    syncCover();
+    els.enableCover.addEventListener("change", syncCover);
+  }
+
+  if (els.clapperMaxScenesMode) {
+    syncClapperboardMaxScenesMode(els);
+    els.clapperMaxScenesMode.addEventListener("change", () => syncClapperboardMaxScenesMode(els));
   }
 
   if (els.clapperboardList) {
@@ -774,20 +802,6 @@ function initEventHandlers(els) {
     });
   }
 
-  if (els.regenCoverBtn) {
-    els.regenCoverBtn.addEventListener("click", async () => {
-      if (!state.taskId) return;
-      els.regenCoverBtn.disabled = true;
-      try {
-        await regenerateClapperboardCover(state.taskId);
-        await refreshArtifacts(els);
-      } catch (err) {
-        alert(`封面重生成失败: ${err.message}`);
-      } finally {
-        els.regenCoverBtn.disabled = false;
-      }
-    });
-  }
 }
 
 // ========== 初始化 ==========

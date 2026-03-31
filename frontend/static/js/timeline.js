@@ -186,4 +186,4 @@ function escapeHtml(text) {
     .replaceAll("'", "&#39;");
 }
 
-export { renderTimeline, buildTimelineData };
+export { renderTimeline };

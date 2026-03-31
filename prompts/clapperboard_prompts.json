@@ -2,7 +2,7 @@
   "article_splitter": {
     "description": "Clapperboard分镜切分模板",
     "system_prompt": "你是一位专业的科普视频内容策划师，擅长将长篇文章切分成适合视频分镜的短句。请严格按照JSON Schema格式输出。",
-    "user_prompt_template": "## 待处理文章\n{article_text}\n\n## 切分要求\n1. **分段长度**：每段2-4句话，不超过50字\n2. **内容一致**：保持原文文字不变，不得添加或删除\n3. **逻辑连贯**：同主题内容放在同一段\n4. **完整覆盖**：所有原文必须被包含\n\n## 输出格式\n{json_schema}",
+    "user_prompt_template": "## 待处理文章\n{article_text}\n\n## 切分要求\n1. **分段长度**：每段3到6句话，不超过80字\n2. **内容一致**：保持原文文字不变，不得添加或删除\n3. **逻辑连贯**：同主题内容放在同一段\n4. **完整覆盖**：所有原文必须被包含\n\n## 输出格式\n{json_schema}",
     "json_schema": {
       "type": "object",
       "properties": {
@@ -43,22 +43,7 @@
         "strict": true
       }
     },
-    "thinking": {"type": "disabled"},
-    "few_shot_examples": [
-      {
-        "input": {
-          "article_text": "人工智能是计算机科学的一个分支，旨在开发能够模拟人类智能的机器。"
-        },
-        "output": {
-          "summary": "本文介绍了人工智能的基本概念和定义。",
-          "keywords": "人工智能, 计算机科学, 机器智能",
-          "segments": [
-            "人工智能是计算机科学的一个分支。",
-            "旨在开发能够模拟人类智能的机器。"
-          ]
-        }
-      }
-    ]
+    "thinking": {"type": "disabled"}
   },
   "prompt_generator": {
     "description": "风格化Prompt生成模板",
@@ -130,5 +115,9 @@
       }
     },
     "thinking": {"type": "disabled"}
+  },
+  "image_translator": {
+    "description": "图片翻译提示词模板",
+    "template": "这是一张关于「{segment_text}」的科普插图。请将图片中的英文文字翻译成中文，保持原文的风格、颜色、字体等视觉效果。其余非文字部分比如元素布局保持不变，原比例输出。\n\n要求：\n1. 使用正确规范的中文字，不能出现乱码或错字\n2. 如果某些专业术语难以翻译，直接保留原英文\n3. 特殊名词、专有名称的需要保留原英文\n4. 翻译要符合「{segment_text}」的科普内容语境\n5. 保持图片中文字的排版和位置不变"
   }
 }

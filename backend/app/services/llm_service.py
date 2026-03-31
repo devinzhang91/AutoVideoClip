@@ -294,3 +294,53 @@ class LLMService:
             logger.error("[LLM] 建议: %s", "; ".join(suggestions))
         
         raise RuntimeError(f"llm call failed after {retries} retries: {last_error}")
+
+    async def chat_text(self, system_prompt: str, user_prompt: str, retries: int = 3) -> str:
+        """调用 LLM 返回纯文本内容（用于标题、关键词等非 JSON 场景）"""
+        headers: dict[str, str] = {}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        last_error = "unknown"
+        for attempt in range(retries):
+            try:
+                if self.api_style == "responses":
+                    payload: dict[str, Any] = {
+                        "model": self.model,
+                        "input": f"[SYSTEM]\n{system_prompt}\n\n[USER]\n{user_prompt}",
+                        "max_output_tokens": min(self.max_tokens, 2048),
+                    }
+                    if self.extra_body:
+                        payload["extra_body"] = self.extra_body
+                    url = f"{self.base_url}/responses"
+                else:
+                    payload = {
+                        "model": self.model,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        "max_tokens": min(256, self.max_tokens),
+                    }
+                    if self.temperature is not None:
+                        payload["temperature"] = float(self.temperature)
+                    url = f"{self.base_url}/chat/completions"
+                timeout_config = httpx.Timeout(connect=10.0, read=float(self.timeout), write=30.0, pool=5.0)
+                async with httpx.AsyncClient(timeout=timeout_config) as client:
+                    response = await client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                data = response.json()
+                if self.api_style == "responses":
+                    content = data.get("output_text", "")
+                    if not content:
+                        for item in data.get("output", []):
+                            for part in item.get("content", []):
+                                if part.get("type") in {"output_text", "text"} and part.get("text"):
+                                    content += part["text"]
+                else:
+                    content = data["choices"][0]["message"]["content"]
+                return content.strip()
+            except Exception as exc:
+                last_error = str(exc)
+                if attempt < retries - 1:
+                    await asyncio.sleep(min(2 ** attempt, 30))
+        raise RuntimeError(f"llm chat_text failed after {retries} retries: {last_error}")
