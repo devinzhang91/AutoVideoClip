@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from app.config import load_prompt_template
-from app.services.llm_service import LLMService
+from app.services.llm import LLMService
 from app.utils.llm_json_compressor_v2 import compress_for_llm
 from app.utils.prompt_builder import build_prompt
 from app.utils.text_utils import normalize_text, safe_float

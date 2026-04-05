@@ -14,12 +14,12 @@ from app.config import (
 )
 from app.core.model_config import ModelConfig
 from app.services.asr.schemas import ASROptions, ASRResult
-from app.services.asr_service import ASRService
+from app.services.asr import ASRService
 from app.services.audio_service import AudioService
 from app.services.chapter_service import ChapterService, merge_clips_by_chapter
 from app.services.smart_editing_service import SmartEditingService
 from app.services.ffmpeg_service import FFmpegService
-from app.services.llm_service import LLMService
+from app.services.llm import LLMService
 from app.services.remotion_service import RemotionService
 from app.services.remotion_generator_service import RemotionGeneratorService
 from app.services.subtitle_alignment_service import SubtitleAlignmentService

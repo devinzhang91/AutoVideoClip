@@ -12,7 +12,7 @@ import httpx
 
 from app.config import load_prompt_template
 from app.core.model_config import ModelConfig
-from app.services.llm_service import LLMService
+from app.services.llm import LLMService
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import write_json
 from app.utils.text_utils import utc_now_iso
