@@ -12,8 +12,8 @@ from app.config import (
     load_system_config,
 )
 from app.services.ffmpeg_pipeline_service import FFmpegPipelineService
-from app.services.jianying_service import JianyingService
-from app.services.pipeline_service import PipelineService
+from app.services.jianying import JianyingService
+from app.services.pipeline import PipelineService
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import read_json, write_json
 from app.utils.text_utils import utc_now_iso
