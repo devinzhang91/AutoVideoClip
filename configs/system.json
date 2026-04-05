@@ -26,14 +26,6 @@
     "extract_sample_rate": 16000,
     "extract_channels": 1
   },
-  "asr": {
-    "provider": "volcano",
-    "fallback_to_local": false,
-    "max_concurrency": 5,
-    "model": "paraformer-zh",
-    "punc_model": "ct-punc",
-    "language": "zh-CN"
-  },
   "llm": {
     "correction_max_concurrency": 5
   },

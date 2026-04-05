@@ -9,6 +9,8 @@ from typing import Any
 
 import httpx
 
+from app.core.model_config import ModelConfig
+
 logger = logging.getLogger(__name__)
 _JSON_RE = re.compile(r"\{[\s\S]*\}")
 
@@ -61,23 +63,61 @@ def count_tokens_in_messages(messages: list[dict], model: str = "gpt-3.5-turbo")
 
 
 class LLMService:
-    def __init__(self, llm_config: dict[str, Any]) -> None:
-        providers = llm_config.get("providers", {})
-        active_provider = llm_config.get("active_provider", "ollama")
-        provider = providers.get(active_provider) or providers.get("ollama", {})
+    def __init__(self, llm_config: dict[str, Any] | ModelConfig | None = None) -> None:
+        # Handle different input types for backward compatibility
+        if llm_config is None:
+            model_config = ModelConfig()
+        elif isinstance(llm_config, ModelConfig):
+            model_config = llm_config
+        else:
+            # Legacy dict config - still supported for backward compatibility
+            providers = llm_config.get("providers", {})
+            active_provider = llm_config.get("active_provider", "ollama")
+            provider = providers.get(active_provider) or providers.get("ollama", {})
 
-        self.provider_name = active_provider
-        self.api_style = provider.get("api_style", "chat_completions")
-        self.base_url = provider.get("base_url", "http://localhost:11434/v1").rstrip("/")
-        self.model = provider.get("model", "qwen2.5:14b")
-        self.timeout = int(provider.get("timeout", 120))
-        self.temperature = provider.get("temperature")
-        self.max_tokens = int(provider.get("max_tokens", 4096))
+            self.provider_name = active_provider
+            self.api_style = provider.get("api_style", "chat_completions")
+            self.base_url = provider.get("base_url", "http://localhost:11434/v1").rstrip("/")
+            self.model = provider.get("model", "qwen2.5:14b")
+            self.timeout = int(provider.get("timeout", 120))
+            self.temperature = provider.get("temperature")
+            self.max_tokens = int(provider.get("max_tokens", 4096))
+            # Some providers/endpoints reject response_format (e.g. Volcano /responses).
+            # Keep it opt-in to prevent 400 InvalidParameter errors.
+            self.supports_response_format = bool(provider.get("supports_response_format", False))
+            self.api_key = provider.get("api_key") or os.getenv(provider.get("api_key_env", ""), "")
+            self.extra_body = provider.get("extra_body", {})
+            return
+
+        # Use ModelConfig
+        provider_name = model_config.get_llm_provider()
+        llm_provider_config = model_config.get_llm_config()
+
+        self.provider_name = provider_name
+        self.base_url = llm_provider_config.get("base_url", "http://localhost:11434/v1").rstrip("/")
+        self.model = llm_provider_config.get("model", "qwen2.5:14b")
+        self.timeout = int(llm_provider_config.get("timeout", 120))
+        self.temperature = llm_provider_config.get("temperature")
+        self.max_tokens = int(llm_provider_config.get("max_tokens", 4096))
         # Some providers/endpoints reject response_format (e.g. Volcano /responses).
         # Keep it opt-in to prevent 400 InvalidParameter errors.
-        self.supports_response_format = bool(provider.get("supports_response_format", False))
-        self.api_key = provider.get("api_key") or os.getenv(provider.get("api_key_env", ""), "")
-        self.extra_body = provider.get("extra_body", {})
+        self.supports_response_format = bool(llm_provider_config.get("supports_response_format", False))
+        self.api_key = llm_provider_config.get("api_key", "")
+        self.extra_body = {}
+
+        # Set api_style based on provider
+        if provider_name == "volcano":
+            self.api_style = "responses"
+        else:
+            self.api_style = "chat_completions"
+
+        # Validation: Log warning if API key is empty for non-ollama providers
+        if not self.api_key and provider_name != "ollama":
+            logger.warning("[LLM] API Key is empty for provider '%s'! Check your configuration.", provider_name)
+
+        # Validation: Log error if model is empty
+        if not self.model:
+            logger.error("[LLM] Model is empty! Check your configuration.")
 
     def _extract_json(self, text: str) -> dict[str, Any]:
         text = text.strip()

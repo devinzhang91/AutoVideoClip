@@ -12,6 +12,7 @@ from app.config import (
     load_system_config,
     load_transition_config,
 )
+from app.core.model_config import ModelConfig
 from app.services.asr.schemas import ASROptions, ASRResult
 from app.services.asr_service import ASRService
 from app.services.audio_service import AudioService
@@ -151,8 +152,9 @@ class PipelineService:
         self.llm_config = llm_config
 
         self.audio_service = AudioService()
-        self.asr_service = ASRService(self.llm_config, self.system_config)
-        self.llm_service = LLMService(self.llm_config)
+        self.model_config = ModelConfig()
+        self.asr_service = ASRService(model_config=self.model_config)
+        self.llm_service = LLMService(self.model_config)
         self.subtitle_alignment_service = SubtitleAlignmentService(self.llm_service, self.llm_config)
         self.segment_sorting_service = SegmentSortingService(self.llm_service)
         self.vibe_editing_service = VibeEditingService(self.llm_service)
@@ -162,9 +164,9 @@ class PipelineService:
         self.remotion_service = RemotionService(self.system_config)
         self.remotion_generator = RemotionGeneratorService()
         self.clapperboard_orchestrator = ClapperboardOrchestratorService(
-            self.fm, self.system_config, self.llm_config
+            self.fm, self.system_config, self.model_config
         )
-        self.cover_orchestrator = CoverOrchestratorService(self.fm, self.llm_config)
+        self.cover_orchestrator = CoverOrchestratorService(self.fm, self.model_config)
         self.export_data_service = ExportDataService(self.fm, self.system_config)
 
         asr_cfg = self.system_config.get("asr", {})

@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from app.config import load_prompt_template
+from app.core.model_config import ModelConfig
 from app.services.llm_service import LLMService
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import read_json, write_json
@@ -46,11 +47,21 @@ class ClapperboardOrchestratorService:
     It keeps workflow deterministic and can be replaced by remote clapperboard service later.
     """
 
-    def __init__(self, fm: TaskFileManager, system_config: dict[str, Any] | None = None, llm_config: dict[str, Any] | None = None) -> None:
+    def __init__(self, fm: TaskFileManager, system_config: dict[str, Any] | None = None, llm_config: dict[str, Any] | ModelConfig | None = None) -> None:
         self.fm = fm
         self.system_config = system_config or {}
-        self.llm_config = llm_config or {}
-        self.prompt_llm = LLMService(self.llm_config) if self.llm_config else None
+        # Support ModelConfig (new) or legacy dict
+        if llm_config is None:
+            self.model_config = ModelConfig()
+            self.llm_config = self.model_config.get_llm_config()
+        elif isinstance(llm_config, ModelConfig):
+            self.model_config = llm_config
+            self.llm_config = llm_config.get_llm_config()
+        else:
+            # Legacy dict config
+            self.model_config = None
+            self.llm_config = llm_config or {}
+        self.prompt_llm = LLMService(llm_config) if llm_config else None
         self.clapper_prompts = load_prompt_template("clapperboard_prompts.json")
 
     def _now(self) -> str:
@@ -168,7 +179,34 @@ class ClapperboardOrchestratorService:
         key = style_alias.get(style, style)
         return str(prompt_styles.get(key) or prompt_styles.get("8bit像素") or prompt_styles.get("扁平矢量") or "flat design illustration")
 
-    def _volcengine_credentials(self) -> tuple[str, str]:
+    def _volcengine_credentials(self, config_type: str = "llm") -> tuple[str, str]:
+        """Get Volcengine API credentials from config.
+
+        Supports both ModelConfig (new) and legacy dict config.
+        
+        Args:
+            config_type: Type of config to read from ("llm", "image", or "video")
+        """
+        # New ModelConfig path
+        if getattr(self, 'model_config', None):
+            # Try specific config type first, fall back to llm config
+            if config_type == "image":
+                cfg = self.model_config.get_image_config()
+            elif config_type == "video":
+                cfg = self.model_config.get_video_config()
+            else:
+                cfg = self.llm_config
+            
+            api_key = str(cfg.get("api_key", "")).strip()
+            base_url = str(cfg.get("base_url", "https://ark.cn-beijing.volces.com/api/v3")).rstrip("/")
+            
+            # Fall back to llm config if not found in specific config
+            if not api_key and config_type in ("image", "video"):
+                api_key = str(self.llm_config.get("api_key", "")).strip()
+            
+            return api_key, base_url
+
+        # Legacy dict config path
         providers = self.llm_config.get("providers", {}) if isinstance(self.llm_config, dict) else {}
         active = self.llm_config.get("active_provider", "") if isinstance(self.llm_config, dict) else ""
         provider = providers.get(active) or providers.get("volcano_llm") or {}
@@ -185,12 +223,40 @@ class ClapperboardOrchestratorService:
         return "1080x1920"
 
     def _resolve_image_model(self, config: dict[str, Any]) -> str:
+        # Check task-level config first
         model = str(config.get("image_model", "")).strip()
-        return model or "doubao-seedream-4-5-251128"
+        if model:
+            return model
+        # Check models.json image config (new structure)
+        if self.model_config:
+            img_cfg = self.model_config.get_image_config()
+            model = str(img_cfg.get("model") or "").strip()
+            if model:
+                return model
+        # Fallback to legacy llm config
+            llm_cfg = self.model_config.get_llm_config()
+            model = str(llm_cfg.get("image_model") or "").strip()
+            if model:
+                return model
+        return "doubao-seedream-4-5-251128"
 
     def _resolve_video_model(self, config: dict[str, Any]) -> str:
+        # Check task-level config first
         model = str(config.get("video_model", "")).strip()
-        return model or "doubao-seedance-1-5-pro-251215"
+        if model:
+            return model
+        # Check models.json video config (new structure)
+        if self.model_config:
+            vid_cfg = self.model_config.get_video_config()
+            model = str(vid_cfg.get("model") or "").strip()
+            if model:
+                return model
+        # Fallback to legacy llm config
+            llm_cfg = self.model_config.get_llm_config()
+            model = str(llm_cfg.get("video_model") or "").strip()
+            if model:
+                return model
+        return "doubao-seedance-1-5-pro-251215"
 
     def _duration_to_video_seconds(self, duration_sec: float) -> int:
         # Seedance duration must be integer and we round up to avoid under-duration.
@@ -589,7 +655,7 @@ class ClapperboardOrchestratorService:
             return False
 
     async def _generate_scene_image(self, prompt: str, model: str, size: str, output_path: Path) -> dict[str, Any]:
-        api_key, base_url = self._volcengine_credentials()
+        api_key, base_url = self._volcengine_credentials("image")
         if not api_key:
             return {"success": False, "error": "missing volcengine api_key"}
         if not model:
@@ -628,7 +694,7 @@ class ClapperboardOrchestratorService:
         self, image_path: Path, segment_text: str, model: str, size: str, output_path: Path
     ) -> dict[str, Any]:
         """Translate English text in image to Chinese using image-to-image generation."""
-        api_key, base_url = self._volcengine_credentials()
+        api_key, base_url = self._volcengine_credentials("image")
         if not api_key:
             return {"success": False, "error": "missing volcengine api_key"}
         if not model:
@@ -682,7 +748,7 @@ class ClapperboardOrchestratorService:
             return {"success": False, "error": str(exc)}
 
     async def _generate_scene_video(self, prompt: str, model: str, duration_sec: float, image_path: Path, output_path: Path) -> dict[str, Any]:
-        api_key, base_url = self._volcengine_credentials()
+        api_key, base_url = self._volcengine_credentials("video")
         if not api_key:
             return {"success": False, "error": "missing volcengine api_key"}
         if not model:

@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from app.config import load_prompt_template
+from app.core.model_config import ModelConfig
 from app.services.llm_service import LLMService
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import write_json
@@ -22,20 +23,66 @@ _ALLOWED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 class CoverOrchestratorService:
-    def __init__(self, fm: TaskFileManager, llm_config: dict[str, Any]) -> None:
+    def __init__(self, fm: TaskFileManager, llm_config: dict[str, Any] | ModelConfig | None = None) -> None:
         self.fm = fm
-        self.llm_config = llm_config
+        # Support ModelConfig (new) or legacy dict
+        if llm_config is None:
+            self.model_config = ModelConfig()
+            self.llm_config = self.model_config.get_llm_config()
+        elif isinstance(llm_config, ModelConfig):
+            self.model_config = llm_config
+            self.llm_config = llm_config.get_llm_config()
+        else:
+            # Legacy dict config
+            self.model_config = None
+            self.llm_config = llm_config
         self.llm_service = LLMService(llm_config)
         self.prompt_cfg = load_prompt_template("cover_prompt.json")
         self._llm_calls: list[dict[str, Any]] = []
 
     def _volcengine_credentials(self) -> tuple[str, str]:
+        """Get Volcengine API credentials, preferring image config then falling back to llm config."""
+        # Use ModelConfig if available
+        if self.model_config:
+            # Try image config first, fall back to llm config
+            img_cfg = self.model_config.get_image_config()
+            api_key = str(img_cfg.get("api_key", "")).strip()
+            base_url = str(img_cfg.get("base_url", "https://ark.cn-beijing.volces.com/api/v3")).rstrip("/")
+            
+            # Fall back to llm config if not found in image config
+            if not api_key:
+                api_key = str(self.llm_config.get("api_key", "")).strip()
+                base_url = str(self.llm_config.get("base_url", "https://ark.cn-beijing.volces.com/api/v3")).rstrip("/")
+            
+            return api_key, base_url
+        # Legacy path
         providers = self.llm_config.get("providers", {}) if isinstance(self.llm_config, dict) else {}
         active = self.llm_config.get("active_provider", "") if isinstance(self.llm_config, dict) else ""
         provider = providers.get(active) or providers.get("volcano_llm") or {}
         api_key = str(provider.get("api_key") or os.getenv(str(provider.get("api_key_env") or ""), "")).strip()
         base_url = str(provider.get("base_url") or "https://ark.cn-beijing.volces.com/api/v3").rstrip("/")
         return api_key, base_url
+
+    def _get_image_model(self, cover_cfg: dict[str, Any] | None = None) -> str:
+        """Get image model from config with fallback to models.json."""
+        # Check task-level config first
+        if cover_cfg:
+            model = str(cover_cfg.get("image_model") or "").strip()
+            if model:
+                return model
+        # Fall back to models.json image config (new structure)
+        if self.model_config:
+            img_cfg = self.model_config.get_image_config()
+            model = str(img_cfg.get("model") or "").strip()
+            if model:
+                return model
+        # Fallback to legacy llm config
+            llm_cfg = self.model_config.get_llm_config()
+            model = str(llm_cfg.get("image_model") or "").strip()
+            if model:
+                return model
+        # Default fallback
+        return "doubao-seedream-4-5-251128"
 
     async def _download_to_file(self, url: str, target_path: Path) -> bool:
         if not url:
@@ -352,7 +399,7 @@ class CoverOrchestratorService:
         cover_dir = self.fm.cover_output_dir(task_id)
         cover_dir.mkdir(parents=True, exist_ok=True)
 
-        model = str(cover_cfg.get("image_model") or "").strip() or "doubao-seedream-4-5-251128"
+        model = self._get_image_model(cover_cfg)
         size = "1536x2730"
 
         user_title = str(cover_cfg.get("title") or "").strip()

@@ -36,3 +36,11 @@ runtime/
 #Remotion cache
 remotion/node_modules/.cache
 remotion/node_modules/.remotion/chrome-headless-shell
+
+# Environment variables (sensitive data)
+.env
+.env.local
+.env.*.local
+
+# Model state (runtime generated)
+configs/model_state.json

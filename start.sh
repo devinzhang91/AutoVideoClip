@@ -15,6 +15,10 @@ FRONTEND_LOG="$LOG_DIR/frontend.log"
 export BACKEND_PORT="5481"
 export BACKEND_RELOAD="${BACKEND_RELOAD:-false}"
 
+# HuggingFace 镜像源 (国内加速)
+export HF_ENDPOINT="https://hf-mirror.com"
+export HF_HUB_ENABLE_HF_TRANSFER="1"
+
 mkdir -p "$LOG_DIR" "$PID_DIR"
 
 # Truncate logs to overwrite any previous run (do not append)
