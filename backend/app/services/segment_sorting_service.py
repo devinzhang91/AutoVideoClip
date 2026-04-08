@@ -22,8 +22,8 @@ class SegmentSortingService:
         self.llm_service = llm_service
 
     @staticmethod
-    def _local_match_index_unused(text: str, paragraphs: list[str], used_indexes: set[int]) -> int:
-        """Find best local paragraph index while preferring unused indexes."""
+    def _find_best_unused_index(text: str, paragraphs: list[str], used_indexes: set[int]) -> int:
+        """Find best paragraph index while preferring unused indexes."""
         if not paragraphs:
             return 0
 
@@ -170,7 +170,7 @@ class SegmentSortingService:
 
             if not llm_accepted:
                 if multi_video_mode:
-                    paragraph_index = self._local_match_index_unused(
+                    paragraph_index = self._find_best_unused_index(
                         item.get("merged_text", ""),
                         paragraphs,
                         used_paragraph_indexes,

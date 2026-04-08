@@ -45,3 +45,6 @@ remotion/node_modules/.remotion/chrome-headless-shell
 
 # Model state (runtime generated)
 configs/model_state.json
+
+# Documentation (if generated)
+docs/

@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 class ModelConfig:
     """Unified model configuration manager.
 
-    Manages LLM and ASR provider configurations with support for:
+    Manages LLM, ASR, and Image provider configurations with support for:
     - Loading from environment variables (.env file)
     - Provider switching and persistence (saved to state file)
     - No sensitive data in JSON files
@@ -47,6 +47,9 @@ class ModelConfig:
         # Load state (active providers)
         self._state = self._load_state()
 
+        # Load concurrency control config
+        self._concurrency_config = self._load_concurrency_config()
+
     def _load_state(self) -> Dict[str, str]:
         """Load provider state from file."""
         if self.state_path.exists():
@@ -55,6 +58,7 @@ class ModelConfig:
         return {
             "llm_provider": "ollama",
             "asr_provider": "qwen",
+            "image_provider": "comfyui",
         }
 
     def _save_state(self) -> None:
@@ -62,6 +66,16 @@ class ModelConfig:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.state_path, "w", encoding="utf-8") as f:
             json.dump(self._state, f, indent=2, ensure_ascii=False)
+
+    def _load_concurrency_config(self) -> Dict[str, Any]:
+        """Load concurrency control configuration from environment."""
+        return {
+            "cross_type_sequential": self._get_env("LOCAL_MODEL_CROSS_TYPE_SEQUENTIAL", "false").lower() == "true",
+        }
+
+    def get_concurrency_config(self) -> Dict[str, Any]:
+        """Get concurrency control configuration."""
+        return self._concurrency_config
 
     def _normalize_provider_name(self, provider: str) -> str:
         """Normalize provider name (e.g., volcano_llm -> volcano)."""
@@ -142,12 +156,37 @@ class ModelConfig:
 
     def get_image_config(self) -> Dict[str, Any]:
         """Get active image generation provider configuration."""
+        provider = self.get_image_provider()
+
+        # Get image size from env, default to 2K
+        image_size = self._get_env("IMAGE_SIZE", "2K").strip().upper()
+        if not image_size:
+            image_size = "2K"
+
+        if provider == "comfyui":
+            return {
+                "provider": "comfyui",
+                "image_size": image_size,
+                **self.get_comfyui_config(),
+            }
+        elif provider == "volcano":
+            return {
+                "provider": "volcano",
+                "image_size": image_size,
+                "enabled": True,
+                "api_key": self._get_env("VOLCANO_API_KEY", ""),
+                "base_url": self._get_env("VOLCANO_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
+                "model": self._get_env("VOLCANO_IMAGE_MODEL", "doubao-seedream-4-5-251128"),
+                "endpoint": "/images/generations",
+            }
+        return {}
+
+    def get_comfyui_config(self) -> Dict[str, Any]:
+        """Get ComfyUI provider configuration."""
         return {
             "enabled": True,
-            "api_key": self._get_env("VOLCANO_API_KEY", ""),
-            "base_url": self._get_env("VOLCANO_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
-            "model": self._get_env("VOLCANO_IMAGE_MODEL", "doubao-seedream-4-5-251128"),
-            "endpoint": "/images/generations",
+            "base_url": self._get_env("COMFYUI_BASE_URL", "http://127.0.0.1:8000"),
+            "io_config_path": self._get_env("COMFYUI_IO_CONFIG_PATH", "configs/comfyui_workflows/image_z_image_turbo_io_config.json"),
         }
 
     def get_video_config(self) -> Dict[str, Any]:
@@ -176,18 +215,26 @@ class ModelConfig:
         """
         return self._state.get("asr_provider", "qwen")
 
+    def get_image_provider(self) -> str:
+        """Get current image generation provider name.
+
+        Returns:
+            String name of the active image provider (e.g., "comfyui", "volcano")
+        """
+        return self._state.get("image_provider", "comfyui")
+
     def set_provider(self, model_type: str, provider: str) -> None:
         """Switch provider and save state.
 
         Args:
-            model_type: Either "llm" or "asr"
+            model_type: Either "llm", "asr", or "image"
             provider: Provider name to switch to
 
         Raises:
             ValueError: If model_type is invalid or provider doesn't exist
         """
-        if model_type not in ("llm", "asr"):
-            raise ValueError(f"Invalid model_type: {model_type}. Must be 'llm' or 'asr'")
+        if model_type not in ("llm", "asr", "image"):
+            raise ValueError(f"Invalid model_type: {model_type}. Must be 'llm', 'asr', or 'image'")
 
         # Normalize provider name
         provider = self._normalize_provider_name(provider)
@@ -196,6 +243,7 @@ class ModelConfig:
         valid_providers = {
             "llm": ["ollama", "volcano"],
             "asr": ["qwen", "volcano"],
+            "image": ["comfyui", "volcano"],
         }
         if provider not in valid_providers[model_type]:
             raise ValueError(f"Unknown {model_type} provider: {provider}. "
@@ -211,92 +259,47 @@ class ModelConfig:
         Returns:
             Dict containing all configuration
         """
+        # Get base configs and add enabled flag for full export
+        llm_cfg = self.get_llm_config()
+        llm_cfg["enabled"] = True
+        asr_cfg = self.get_asr_config()
+        asr_cfg["enabled"] = True
+        image_cfg = self.get_image_config()
+        comfyui_cfg = self.get_comfyui_config()
+        comfyui_cfg["enabled"] = image_cfg.get("provider") == "comfyui"
+        video_cfg = self.get_video_config()
+
         return {
             "version": "2.0",
             "llm": {
                 "active_provider": self.get_llm_provider(),
                 "providers": {
-                    "ollama": self._get_llm_ollama_config(),
-                    "volcano": self._get_llm_volcano_config(),
+                    "ollama": llm_cfg if self.get_llm_provider() == "ollama" else {**llm_cfg, "enabled": False},
+                    "volcano": llm_cfg if self.get_llm_provider() == "volcano" else {**llm_cfg, "enabled": False},
                 }
             },
             "asr": {
                 "active_provider": self.get_asr_provider(),
                 "providers": {
-                    "qwen": self._get_asr_qwen_config(),
-                    "volcano": self._get_asr_volcano_config(),
+                    "qwen": asr_cfg if self.get_asr_provider() == "qwen" else {**asr_cfg, "enabled": False},
+                    "volcano": asr_cfg if self.get_asr_provider() == "volcano" else {**asr_cfg, "enabled": False},
                 }
             },
             "image": {
-                "provider": "volcano",
+                "active_provider": self.get_image_provider(),
                 "providers": {
-                    "volcano": self.get_image_config(),
+                    "comfyui": comfyui_cfg,
+                    "volcano": image_cfg if self.get_image_provider() == "volcano" else {**image_cfg, "enabled": False},
                 }
             },
             "video": {
                 "provider": "volcano",
                 "providers": {
-                    "volcano": self.get_video_config(),
+                    "volcano": video_cfg,
                 }
             },
         }
 
-    def _get_llm_ollama_config(self) -> Dict[str, Any]:
-        """Get Ollama LLM config (for full config export)."""
-        return {
-            "enabled": self.get_llm_provider() == "ollama",
-            "base_url": self._get_env("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
-            "api_key": self._get_env("OLLAMA_API_KEY", "ollama"),
-            "model": self._get_env("OLLAMA_MODEL", "gemma4:e4b"),
-            "timeout": 600,
-            "max_tokens": 131072,
-            "temperature": 0.3,
-        }
-
-    def _get_llm_volcano_config(self) -> Dict[str, Any]:
-        """Get Volcano LLM config (for full config export)."""
-        return {
-            "enabled": self.get_llm_provider() == "volcano",
-            "api_style": "responses",
-            "base_url": self._get_env("VOLCANO_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
-            "api_key": self._get_env("VOLCANO_API_KEY", ""),
-            "model": self._get_env("VOLCANO_LLM_MODEL", "doubao-seed-2-0-lite-260215"),
-            "timeout": 1200,
-            "max_tokens": 131072,
-            "thinking": "disabled",
-        }
-
-    def _get_asr_qwen_config(self) -> Dict[str, Any]:
-        """Get Qwen ASR config (for full config export)."""
-        return {
-            "enabled": self.get_asr_provider() == "qwen",
-            "model_path": self._get_env("QWER_ASR_MODEL_PATH", "/Users/zhangyoujin/Documents/GitHub/Qwen3-ASR-0.6B"),
-            "forced_aligner_path": self._get_env("QWER_ALIGNER_MODEL_PATH", "/Users/zhangyoujin/Documents/GitHub/Qwen3-ForcedAligner-0.6B"),
-            "device": "auto",
-            "batch_size": 16,
-        }
-
-    def _get_asr_volcano_config(self) -> Dict[str, Any]:
-        """Get Volcano ASR config (for full config export)."""
-        return {
-            "enabled": self.get_asr_provider() == "volcano",
-            "app_key": self._get_env("VOLCANO_ASR_APP_KEY", ""),
-            "access_key": self._get_env("VOLCANO_ASR_ACCESS_KEY", ""),
-            "resource_id": self._get_env("VOLCANO_ASR_RESOURCE_ID", "volc.bigasr.sauc.duration"),
-            "ws_url": self._get_env("VOLCANO_ASR_WS_URL", "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream"),
-            "segment_duration_ms": 200,
-            "verify_ssl": False,
-            "request_options": {
-                "model_name": "bigmodel",
-                "enable_itn": True,
-                "enable_punc": True,
-                "enable_ddc": True,
-                "show_utterances": True,
-                "enable_nonstream": False,
-            },
-            "max_concurrency": 5,
-            "language": "zh-CN",
-        }
 
     def reload(self) -> None:
         """Reload configuration from .env file."""

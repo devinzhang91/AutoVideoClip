@@ -13,6 +13,8 @@ import httpx
 from app.config import load_prompt_template
 from app.core.model_config import ModelConfig
 from app.services.llm import LLMService
+from app.services.text2image.service import Text2ImageService
+from app.services.text2image.schemas import ImageOptions
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import write_json
 from app.utils.text_utils import utc_now_iso
@@ -37,6 +39,11 @@ class CoverOrchestratorService:
             self.model_config = None
             self.llm_config = llm_config
         self.llm_service = LLMService(llm_config)
+        # Initialize unified text2image service
+        if self.model_config:
+            self.image_service = Text2ImageService(self.model_config)
+        else:
+            self.image_service = Text2ImageService()
         self.prompt_cfg = load_prompt_template("cover_prompt.json")
         self._llm_calls: list[dict[str, Any]] = []
 
@@ -83,6 +90,25 @@ class CoverOrchestratorService:
                 return model
         # Default fallback
         return "doubao-seedream-4-5-251128"
+    def _get_image_size(self, cover_cfg: dict[str, Any] | None = None) -> str:
+        """Get image size from config with fallback to environment."""
+        # Check task-level config first
+        if cover_cfg:
+            size = str(cover_cfg.get("image_size") or "").strip()
+            if size:
+                if size.lower() == "2k":
+                    return "1536x2730"
+                return size
+        # Fall back to model_config (from .env IMAGE_SIZE)
+        if self.model_config:
+            img_cfg = self.model_config.get_image_config()
+            size = img_cfg.get("image_size", "2K")
+            if size and size.upper() == "2K":
+                return "1536x2730"
+            if size:
+                return str(size)
+        # Default fallback
+        return "1536x2730"
 
     async def _download_to_file(self, url: str, target_path: Path) -> bool:
         if not url:
@@ -99,44 +125,52 @@ class CoverOrchestratorService:
             logger.warning("[Cover] download failed: %s", exc)
             return False
 
-    async def _generate_t2i(self, prompt: str, model: str, size: str, output_path: Path) -> dict[str, Any]:
-        api_key, base_url = self._volcengine_credentials()
-        if not api_key:
-            return {"success": False, "error": "missing volcengine api_key"}
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "size": size,
-            "watermark": False,
-        }
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+    @staticmethod
+    def _parse_size(size: str) -> tuple[int, int]:
+        """Parse size string like '1024x1024' into (width, height)."""
         try:
-            timeout = httpx.Timeout(connect=10.0, read=180.0, write=30.0, pool=5.0)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.post(f"{base_url}/images/generations", headers=headers, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
-            image_url = ((data.get("data") or [{}])[0] or {}).get("url", "")
-            if not image_url:
-                return {"success": False, "error": f"image url missing: {data}"}
-            ok = await self._download_to_file(image_url, output_path)
-            if not ok:
-                return {"success": False, "error": "download image failed"}
-            return {"success": True, "image_path": str(output_path), "remote_url": image_url}
+            parts = size.lower().split("x")
+            if len(parts) == 2:
+                return int(parts[0]), int(parts[1])
+        except (ValueError, AttributeError):
+            pass
+        # Default fallback
+        return 1024, 1024
+
+    async def _generate_t2i(self, prompt: str, model: str, size: str, output_path: Path) -> dict[str, Any]:
+        """Generate image using unified Text2ImageService."""
+        try:
+            width, height = self._parse_size(size)
+            options = ImageOptions(
+                width=width,
+                height=height,
+                timeout=300,
+                retries=3,
+            )
+            result = await self.image_service.generate(
+                prompt=prompt,
+                output_path=output_path,
+                options=options,
+            )
+            return {
+                "success": True,
+                "image_path": str(result.path),
+                "remote_url": result.metadata.get("filename", ""),
+            }
         except Exception as exc:
             detail = str(exc)
-            resp = getattr(exc, "response", None)
-            if resp is not None:
-                try:
-                    detail = f"{detail} | body={resp.text[:800]}"
-                except Exception:
-                    pass
+            logger.warning("[Cover] image generation failed: %s", detail)
             return {"success": False, "error": detail}
 
     async def _generate_i2i(self, prompt: str, model: str, size: str, input_path: Path, output_path: Path) -> dict[str, Any]:
+        """Generate image using unified Text2ImageService (i2i falls back to t2i for ComfyUI)."""
+        # Check if using ComfyUI provider
+        if self.model_config and self.model_config.get_image_provider() == "comfyui":
+            # ComfyUI currently only supports t2i workflow, fall back to t2i
+            logger.warning("[Cover] ComfyUI i2i not supported, falling back to t2i (input image ignored)")
+            return await self._generate_t2i(prompt, model, size, output_path)
+
+        # For Volcano engine, use native i2i API
         api_key, base_url = self._volcengine_credentials()
         if not api_key:
             return {"success": False, "error": "missing volcengine api_key"}
@@ -400,7 +434,7 @@ class CoverOrchestratorService:
         cover_dir.mkdir(parents=True, exist_ok=True)
 
         model = self._get_image_model(cover_cfg)
-        size = "1536x2730"
+        size = self._get_image_size(cover_cfg)
 
         user_title = str(cover_cfg.get("title") or "").strip()
         user_keyword = str(cover_cfg.get("keyword") or "").strip()

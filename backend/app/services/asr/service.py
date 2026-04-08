@@ -4,6 +4,7 @@ import asyncio
 import logging
 from pathlib import Path
 
+from app.core.concurrency_control import ModelType, get_concurrency_controller
 from app.core.model_config import ModelConfig
 from app.services.asr.base import BaseASRProvider
 from app.services.asr.schemas import ASROptions, ASRResult
@@ -17,6 +18,9 @@ class ASRService:
 
     Automatically selects provider based on ModelConfig.
     Supports: volcano, qwen, funasr
+
+    For local providers (qwen, funasr), requests are serialized through
+    concurrency control to prevent timeout due to resource contention.
     """
 
     def __init__(self, model_config: ModelConfig | None = None) -> None:
@@ -38,6 +42,12 @@ class ASRService:
         providers = self._model_config.get_full_config().get("asr", {}).get("providers", {})
         self._qwen_config = providers.get("qwen", {})
         self._volcano_enabled = bool(providers.get("volcano", {}).get("enabled", False))
+
+        # Initialize concurrency controller
+        concurrency_config = self._model_config.get_concurrency_config()
+        self._concurrency_controller = get_concurrency_controller(
+            cross_type_sequential=concurrency_config.get("cross_type_sequential", False)
+        )
 
     def _get_volcano(self) -> VolcanoASRProvider:
         """Get or initialize Volcano ASR provider."""
@@ -119,14 +129,26 @@ class ASRService:
             )
 
         if self._provider_name in {"funasr", "local"}:
-            return await self._get_funasr().recognize(
-                audio_path=audio_path, video_index=video_index, options=options
-            )
+            # Use concurrency control for local providers
+            async with await self._concurrency_controller.acquire(
+                ModelType.ASR,
+                "funasr",
+                task_info=f"recognize_video_{video_index}",
+            ):
+                return await self._get_funasr().recognize(
+                    audio_path=audio_path, video_index=video_index, options=options
+                )
 
         if self._provider_name == "qwen":
-            return await self._get_qwen().recognize(
-                audio_path=audio_path, video_index=video_index, options=options
-            )
+            # Use concurrency control for local providers
+            async with await self._concurrency_controller.acquire(
+                ModelType.ASR,
+                "qwen",
+                task_info=f"recognize_video_{video_index}",
+            ):
+                return await self._get_qwen().recognize(
+                    audio_path=audio_path, video_index=video_index, options=options
+                )
 
         raise RuntimeError(
             "no valid asr provider available; set system.asr.provider to 'volcano', 'funasr', or 'qwen'"

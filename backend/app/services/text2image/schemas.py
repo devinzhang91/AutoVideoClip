@@ -15,7 +15,7 @@ class ImageOptions:
     guidance_scale: float = 7.5
     negative_prompt: str = ""
     seed: int | None = None
-    timeout: int = 120
+    timeout: int = 300
     retries: int = 3
     extra_params: dict[str, Any] = field(default_factory=dict)
 

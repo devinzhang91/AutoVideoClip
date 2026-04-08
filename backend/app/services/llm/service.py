@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.core.concurrency_control import ModelType, get_concurrency_controller
 from app.core.model_config import ModelConfig
 from app.services.llm.base import BaseLLMProvider
 from app.services.llm.schemas import ChatOptions, ChatResult
@@ -15,6 +16,9 @@ class LLMService:
 
     Automatically selects provider based on ModelConfig.
     Supports: ollama, volcano
+
+    For local providers (ollama), requests are serialized through
+    concurrency control to prevent timeout due to resource contention.
     """
 
     def __init__(self, model_config: ModelConfig | None = None) -> None:
@@ -25,6 +29,11 @@ class LLMService:
         """
         self._model_config = model_config or ModelConfig()
         self._provider: BaseLLMProvider | None = None
+        # Initialize concurrency controller
+        concurrency_config = self._model_config.get_concurrency_config()
+        self._concurrency_controller = get_concurrency_controller(
+            cross_type_sequential=concurrency_config.get("cross_type_sequential", False)
+        )
 
     def _get_provider(self) -> BaseLLMProvider:
         """Get or initialize the LLM provider."""
@@ -70,6 +79,7 @@ class LLMService:
         options: ChatOptions | None = None,
         retries: int | None = None,
         response_format: dict | None = None,
+        task_info: str = "",
     ) -> dict[str, Any]:
         """Send a chat request and return JSON parsed response.
 
@@ -79,6 +89,7 @@ class LLMService:
             options: Optional chat options
             retries: Number of retries (legacy compatibility)
             response_format: Optional JSON schema for response (legacy compatibility)
+            task_info: Task info for logging
 
         Returns:
             Parsed JSON response as dict
@@ -91,8 +102,16 @@ class LLMService:
             )
 
         provider = self._get_provider()
-        result = await provider.chat_json(system_prompt, user_prompt, options)
-        return result.content
+        provider_name = self._model_config.get_llm_provider()
+
+        # Use concurrency control for local models
+        async with await self._concurrency_controller.acquire(
+            ModelType.LLM,
+            provider_name,
+            task_info=task_info or f"chat_json_{user_prompt[:30]}...",
+        ):
+            result = await provider.chat_json(system_prompt, user_prompt, options)
+            return result.content
 
     async def chat_text(
         self,
@@ -100,6 +119,7 @@ class LLMService:
         user_prompt: str,
         options: ChatOptions | None = None,
         retries: int | None = None,
+        task_info: str = "",
     ) -> str:
         """Send a chat request and return plain text response.
 
@@ -108,6 +128,7 @@ class LLMService:
             user_prompt: User prompt content
             options: Optional chat options
             retries: Number of retries (legacy compatibility)
+            task_info: Task info for logging
 
         Returns:
             Plain text response string
@@ -117,4 +138,12 @@ class LLMService:
             options = ChatOptions(retries=retries)
 
         provider = self._get_provider()
-        return await provider.chat_text(system_prompt, user_prompt, options)
+        provider_name = self._model_config.get_llm_provider()
+
+        # Use concurrency control for local models
+        async with await self._concurrency_controller.acquire(
+            ModelType.LLM,
+            provider_name,
+            task_info=task_info or f"chat_text_{user_prompt[:30]}...",
+        ):
+            return await provider.chat_text(system_prompt, user_prompt, options)

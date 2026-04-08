@@ -4,7 +4,6 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from app.services.clapperboard import ClapperboardOrchestrator
 from app.utils.file_manager import TaskFileManager
 from app.utils.json_loader import read_json
 

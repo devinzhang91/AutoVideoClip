@@ -72,8 +72,8 @@ def _setup_logging() -> None:
     
     # 设置业务模块日志级别
     business_loggers = [
-        "app.services.llm_service",
-        "app.services.asr_service",
+        "app.services.llm",
+        "app.services.asr",
         "app.services.asr.volcano_provider",
         "app.services.asr.funasr_provider",
         "app.services.remotion_service",

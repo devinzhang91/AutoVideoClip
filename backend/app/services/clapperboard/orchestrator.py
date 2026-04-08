@@ -110,7 +110,17 @@ class ClapperboardOrchestrator:
         # Prompt generation
         self._write_status(task_id, state="running", phase="prompting", progress=15, message="分镜Prompt生成中", summary={"scene_total": len(scenes)})
         prompt_style = str(config.get("prompt_style", "扁平矢量"))
-        image_prompts = self.prompt_builder.build_image_prompts(scenes, prompt_style)
+
+        # Get article summary and keywords from scene splitter result
+        article_summary = scenes_payload.get("summary", script[:200])
+        article_keywords = scenes_payload.get("keywords", [])
+        if isinstance(article_keywords, list):
+            article_keywords = ", ".join(article_keywords)
+
+        # Generate image prompts using LLM
+        image_prompts = await self._generate_image_prompts_with_llm(
+            scenes, article_summary, article_keywords, prompt_style
+        )
         video_prompts = self.prompt_builder.build_video_prompts(image_prompts)
 
         write_json(self.fm.clapperboard_prompts_file(task_id), {
@@ -149,6 +159,68 @@ class ClapperboardOrchestrator:
         """Split script into scenes."""
         return self.scene_splitter.split_script(script, max_scenes)
 
+    async def _generate_image_prompts_with_llm(
+        self,
+        scenes: list[dict[str, Any]],
+        article_summary: str,
+        article_keywords: str,
+        style: str,
+    ) -> list[dict[str, Any]]:
+        """Generate image prompts using LLM for each scene."""
+        style_description = self.prompt_builder.resolve_style_description(style)
+        prompts_config = self.prompt_builder.prompts
+
+        system_prompt = prompts_config.get("prompt_generator", {}).get("system_message", "")
+        user_template = prompts_config.get("prompt_generator", {}).get("user_prompt_template", "")
+        json_schema = prompts_config.get("prompt_generator", {}).get("json_schema", {})
+        response_format = prompts_config.get("prompt_generator", {}).get("response_format", {})
+
+        results = []
+
+        for scene in scenes:
+            scene_id = scene.get("scene_id")
+            segment_text = scene.get("text", "")
+
+            # Format user prompt
+            user_prompt = user_template.format(
+                article_summary=article_summary,
+                article_keywords=article_keywords,
+                segment_text=segment_text,
+                style_description=style_description,
+                json_schema=json_schema,
+            )
+
+            try:
+                result = await self.llm_service.chat_json(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    options=None,
+                    response_format=response_format,
+                    task_info=f"image_prompt_scene_{scene_id}",
+                )
+                image_prompt = result.get("prompt", "")
+                if not image_prompt:
+                    # Fallback to simple concatenation if LLM returns empty
+                    image_prompt = f"cinematic storyboard frame, {style}, clear subject, vertical 9:16, no text, scene: {segment_text}"
+
+                results.append({
+                    "scene_id": scene_id,
+                    "status": "completed",
+                    "source_text": segment_text,
+                    "image_prompt": image_prompt,
+                })
+            except Exception as exc:
+                logger.warning("[Clapperboard] Failed to generate image prompt for scene %s: %s", scene_id, exc)
+                # Fallback to simple concatenation on error
+                results.append({
+                    "scene_id": scene_id,
+                    "status": "fallback",
+                    "source_text": segment_text,
+                    "image_prompt": f"cinematic storyboard frame, {style}, clear subject, vertical 9:16, no text, scene: {segment_text}",
+                })
+
+        return results
+
     async def _generate_images(
         self, task_id: str, scenes: list[dict], image_prompts: list[dict], config: dict[str, Any]
     ) -> None:
@@ -168,7 +240,9 @@ class ClapperboardOrchestrator:
 
             async with sem:
                 for attempt in range(MAX_IMAGE_GENERATION_RETRIES):
-                    result = await self.image_generator.generate(prompt, image_model, image_size, image_path)
+                    result = await self.image_generator.generate(
+                        prompt, image_model, image_size, image_path, task_info=f"scene_{scene_id}"
+                    )
                     if result.get("success"):
                         return {
                             "scene_id": scene_id,
@@ -177,7 +251,7 @@ class ClapperboardOrchestrator:
                             "image_prompt": prompt,
                             "model": image_model,
                             "size": image_size,
-                            "generation_mode": "volcengine_text_to_image",
+                            "generation_mode": "text_to_image",
                             "error": "",
                             "generated_at": self._now(),
                         }

@@ -1,0 +1,11 @@
+{
+  "name": "image_z_image_turbo",
+  "description": "Z Image Turbo text-to-image workflow",
+  "workflow_file": "image_z_image_turbo.json",
+  "node_mappings": {
+    "prompt_node": "57:27",
+    "size_node": "57:13",
+    "seed_node": "57:3",
+    "output_node": "9"
+  }
+}

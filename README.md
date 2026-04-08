@@ -82,7 +82,44 @@ QWER_ALIGNER_MODEL_PATH=/path/to/Qwen3-ForcedAligner-0.6B
 # 云端 ASR (火山引擎) - 可选
 VOLCANO_ASR_APP_KEY=your-app-key
 VOLCANO_ASR_ACCESS_KEY=your-access-key
+
+# 本地图像生成 (ComfyUI) - 可选
+COMFYUI_BASE_URL=http://127.0.0.1:8000
+COMFYUI_IO_CONFIG_PATH=configs/comfyui_workflows/image_z_image_turbo_io_config.json
+
+# 云端图像生成 (火山引擎) - 可选
+VOLCANO_IMAGE_MODEL=doubao-seedream-4-5-251128
+
+# 本地模型并发控制配置
+# cross_type_sequential=true: 所有本地模型(LLM/ASR/Image)完全串行
+# cross_type_sequential=false(默认): 同类型串行,不同类型可并行
+LOCAL_MODEL_CROSS_TYPE_SEQUENTIAL=false
 ```
+
+### 本地模型并发控制
+
+当使用本地模型(Ollama/ComfyUI/Qwen-ASR)时,由于计算资源有限,并发请求可能导致超时。
+系统提供并发控制机制:
+
+**配置方式** (`.env`):
+```bash
+# 同类型串行,不同类型并行 (默认)
+# - LLM 请求逐个执行
+# - ASR 请求逐个执行  
+# - Image 请求逐个执行
+# - 但 LLM 和 Image 可以同时执行
+LOCAL_MODEL_CROSS_TYPE_SEQUENTIAL=false
+
+# 完全串行模式
+# - 所有本地模型请求逐个执行
+# - LLM 全部完成后再执行 Image
+LOCAL_MODEL_CROSS_TYPE_SEQUENTIAL=true
+```
+
+**适用场景**:
+- GPU 内存有限,多个模型同时加载会 OOM
+- CPU 核心有限,并行计算反而更慢
+- 希望优先保证稳定性而非吞吐量
 
 ### 4. 一键启动
 
@@ -113,26 +150,60 @@ VOLCANO_ASR_ACCESS_KEY=your-access-key
 
 ```json
 {
-  "llm_provider": "ollama",    // 可选: "ollama" | "volcano"
-  "asr_provider": "qwen"       // 可选: "qwen" | "funasr" | "volcano"
+  "llm_provider": "ollama",      // 可选: "ollama" | "volcano"
+  "asr_provider": "qwen",        // 可选: "qwen" | "funasr" | "volcano"
+  "image_provider": "comfyui"    // 可选: "comfyui" | "volcano"
 }
 ```
 
 **本地模式** (无需联网，免费):
 - LLM: Ollama + Qwen/Gemma 等本地模型
 - ASR: Qwen-ASR 或 FunASR
+- Image: ComfyUI 本地文生图
 
 **云端模式** (需要 API Key，按量付费):
 - LLM: 火山引擎豆包大模型
 - ASR: 火山引擎语音识别
+- Image: 火山引擎图像生成
+
+### ComfyUI 工作流配置
+
+使用 ComfyUI 进行本地图像生成时，需要配置工作流：
+
+1. **在 ComfyUI 中设计好工作流**，点击 **Workflow > Export (API)** 导出 JSON
+2. **将工作流文件放入** `configs/comfyui_workflows/`
+3. **创建 IO 配置文件**（定义输入输出节点映射）：
+
+```json
+// configs/comfyui_workflows/my_workflow_io_config.json
+{
+  "name": "my_workflow",
+  "workflow_file": "my_workflow.json",
+  "node_mappings": {
+    "prompt_node": "5",
+    "size_node": "10",
+    "seed_node": "15",
+    "output_node": "20"
+  }
+}
+```
+
+4. **在 `.env` 中指定 IO 配置路径**：
+
+```bash
+COMFYUI_IO_CONFIG_PATH=configs/comfyui_workflows/my_workflow_io_config.json
+```
 
 ### 其他配置文件
 
 | 配置文件 | 说明 |
 |----------|------|
+| `configs/model_state.json` | AI 服务提供商选择（LLM/ASR/Image） |
 | `configs/subtitle_style.json` | 字幕样式（字体、颜色、位置） |
 | `configs/transition_config.json` | 过场动画配置 |
 | `configs/system.json` | 系统参数（端口、超时等） |
+| `configs/comfyui_workflows/*.json` | ComfyUI 工作流定义 |
+| `configs/comfyui_workflows/*_io_config.json` | ComfyUI 工作流输入输出配置 |
 
 ## 使用流程
 

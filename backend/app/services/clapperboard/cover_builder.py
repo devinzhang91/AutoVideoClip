@@ -84,7 +84,7 @@ class CoverBuilder:
             "cover_final_path": str(final_path),
             "layout": {
                 "canvas_ratio": "9:16",
-                "size": "2K",
+                "size": "1080x1920",
                 "title_align": "top-center",
                 "subtitle_align": "top-center",
             },
