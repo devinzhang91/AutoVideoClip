@@ -113,6 +113,19 @@ function setStatus(els, text, progress = null) {
   els.status.innerHTML = text;
 }
 
+function syncGeneratedScriptToInput(els) {
+  if (!els?.script) return;
+  if ((els.script.value || "").trim()) return;
+
+  const correction = state.artifacts?.llm_correction || {};
+  const inputMode = String(correction.input_mode || "").trim();
+  const generatedScript = String(correction.corrected_script || "").trim();
+
+  if (inputMode === "asr_only" && generatedScript) {
+    els.script.value = generatedScript;
+  }
+}
+
 function buildClapperboardConfig(els, enableClapperboard) {
   const maxScenesMode = els.clapperMaxScenesMode?.value === "manual" ? "manual" : "auto";
   const rawMaxScenes = parseInt(els.clapperMaxScenes?.value || "12", 10);
@@ -382,6 +395,7 @@ async function restoreSessionState() {
           // 恢复中间结果
           if (sessionData.task.artifacts) {
             state.artifacts = sessionData.task.artifacts;
+            syncGeneratedScriptToInput(els);
             renderAsrList(state.artifacts.asr_results, els.asrList);
             renderLlmPanel(els);
             renderChapters(state.artifacts, els.chaptersList);
@@ -494,6 +508,7 @@ async function refreshArtifacts(els) {
   try {
     const data = await fetchArtifacts(state.taskId);
     state.artifacts = data.artifacts;
+    syncGeneratedScriptToInput(els);
     renderAsrList(state.artifacts.asr_results, els.asrList);
     renderLlmPanel(els);
     renderChapters(state.artifacts, els.chaptersList);
@@ -519,12 +534,15 @@ async function _startTask(els, vibeMode) {
   const coverCfg = buildCoverConfig(els, enableCover);
 
   if (!files.length) { alert("请上传视频文件"); return; }
-  if (!script) { alert("请输入视频文案"); return; }
 
   const serviceStatus = await fetchServiceStatus();
   if (serviceStatus.state !== "idle") {
     alert(`当前状态: ${serviceStatus.state}\n请等待或清除当前任务后再开始新任务。`);
     return;
+  }
+
+  if (!script && !vibeMode) {
+    setStatus(els, "未输入视频文案，将使用 ASR 自动生成视频文案后继续处理...", 5);
   }
 
   if (vibeMode) {

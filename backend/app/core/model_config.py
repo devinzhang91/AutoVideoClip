@@ -8,7 +8,7 @@ Sensitive information like API keys never exist in JSON files.
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -32,7 +32,7 @@ class ModelConfig:
         "volcano_asr": "volcano",
     }
 
-    def __init__(self, state_path: Optional[str] = None):
+    def __init__(self, state_path: str | None = None) -> None:
         """Initialize ModelConfig.
 
         Args:
@@ -50,7 +50,7 @@ class ModelConfig:
         # Load concurrency control config
         self._concurrency_config = self._load_concurrency_config()
 
-    def _load_state(self) -> Dict[str, str]:
+    def _load_state(self) -> dict[str, str]:
         """Load provider state from file."""
         if self.state_path.exists():
             with open(self.state_path, "r", encoding="utf-8") as f:
@@ -67,13 +67,13 @@ class ModelConfig:
         with open(self.state_path, "w", encoding="utf-8") as f:
             json.dump(self._state, f, indent=2, ensure_ascii=False)
 
-    def _load_concurrency_config(self) -> Dict[str, Any]:
+    def _load_concurrency_config(self) -> dict[str, Any]:
         """Load concurrency control configuration from environment."""
         return {
             "cross_type_sequential": self._get_env("LOCAL_MODEL_CROSS_TYPE_SEQUENTIAL", "false").lower() == "true",
         }
 
-    def get_concurrency_config(self) -> Dict[str, Any]:
+    def get_concurrency_config(self) -> dict[str, Any]:
         """Get concurrency control configuration."""
         return self._concurrency_config
 
@@ -85,7 +85,7 @@ class ModelConfig:
         """Get environment variable value."""
         return os.environ.get(key, default)
 
-    def get_llm_config(self) -> Dict[str, Any]:
+    def get_llm_config(self) -> dict[str, Any]:
         """Get active LLM provider configuration.
 
         Returns:
@@ -107,6 +107,7 @@ class ModelConfig:
             return {
                 "enabled": True,
                 "api_style": "responses",
+                "supports_response_format": False,
                 "base_url": self._get_env("VOLCANO_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
                 "api_key": self._get_env("VOLCANO_API_KEY", ""),
                 "model": self._get_env("VOLCANO_LLM_MODEL", "doubao-seed-2-0-lite-260215"),
@@ -116,7 +117,7 @@ class ModelConfig:
             }
         return {}
 
-    def get_asr_config(self) -> Dict[str, Any]:
+    def get_asr_config(self) -> dict[str, Any]:
         """Get active ASR provider configuration.
 
         Returns:
@@ -127,8 +128,8 @@ class ModelConfig:
         if provider == "qwen":
             return {
                 "enabled": True,
-                "model_path": self._get_env("QWER_ASR_MODEL_PATH", "/Users/zhangyoujin/Documents/GitHub/Qwen3-ASR-0.6B"),
-                "forced_aligner_path": self._get_env("QWER_ALIGNER_MODEL_PATH", "/Users/zhangyoujin/Documents/GitHub/Qwen3-ForcedAligner-0.6B"),
+                "model_path": self._get_env("QWEN_ASR_MODEL_PATH", "/Users/zhangyoujin/Documents/GitHub/Qwen3-ASR-0.6B"),
+                "forced_aligner_path": self._get_env("QWEN_ALIGNER_MODEL_PATH", "/Users/zhangyoujin/Documents/GitHub/Qwen3-ForcedAligner-0.6B"),
                 "device": "auto",
                 "batch_size": 16,
             }
@@ -154,7 +155,7 @@ class ModelConfig:
             }
         return {}
 
-    def get_image_config(self) -> Dict[str, Any]:
+    def get_image_config(self) -> dict[str, Any]:
         """Get active image generation provider configuration."""
         provider = self.get_image_provider()
 
@@ -181,7 +182,7 @@ class ModelConfig:
             }
         return {}
 
-    def get_comfyui_config(self) -> Dict[str, Any]:
+    def get_comfyui_config(self) -> dict[str, Any]:
         """Get ComfyUI provider configuration."""
         return {
             "enabled": True,
@@ -189,7 +190,7 @@ class ModelConfig:
             "io_config_path": self._get_env("COMFYUI_IO_CONFIG_PATH", "configs/comfyui_workflows/image_z_image_turbo_io_config.json"),
         }
 
-    def get_video_config(self) -> Dict[str, Any]:
+    def get_video_config(self) -> dict[str, Any]:
         """Get active video generation provider configuration."""
         return {
             "enabled": True,
@@ -253,17 +254,15 @@ class ModelConfig:
         self._state[f"{model_type}_provider"] = provider
         self._save_state()
 
-    def get_full_config(self) -> Dict[str, Any]:
+    def get_full_config(self) -> dict[str, Any]:
         """Get complete configuration dictionary.
 
         Returns:
             Dict containing all configuration
         """
-        # Get base configs and add enabled flag for full export
+        # Get base configs
         llm_cfg = self.get_llm_config()
-        llm_cfg["enabled"] = True
         asr_cfg = self.get_asr_config()
-        asr_cfg["enabled"] = True
         image_cfg = self.get_image_config()
         comfyui_cfg = self.get_comfyui_config()
         comfyui_cfg["enabled"] = image_cfg.get("provider") == "comfyui"
@@ -299,7 +298,6 @@ class ModelConfig:
                 }
             },
         }
-
 
     def reload(self) -> None:
         """Reload configuration from .env file."""

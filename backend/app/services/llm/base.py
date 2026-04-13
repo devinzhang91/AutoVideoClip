@@ -1,9 +1,25 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Callable, TypeVar
+
+import httpx
 
 from app.services.llm.schemas import ChatOptions, ChatResult
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+# Shared timeout configuration for all providers
+DEFAULT_TIMEOUT_CONFIG = httpx.Timeout(
+    connect=10.0,
+    read=600.0,
+    write=30.0,
+    pool=5.0,
+)
 
 
 class BaseLLMProvider(ABC):
@@ -102,3 +118,44 @@ class BaseLLMProvider(ABC):
             return fixed
         except json.JSONDecodeError:
             return None
+
+    async def _execute_with_retry(
+        self,
+        operation: Callable[[], T],
+        retries: int,
+        operation_name: str = "operation",
+    ) -> T:
+        """Execute an async operation with exponential backoff retry.
+
+        Args:
+            operation: Async callable to execute
+            retries: Maximum number of retry attempts
+            operation_name: Name of the operation for logging
+
+        Returns:
+            Result of the operation
+
+        Raises:
+            RuntimeError: If all retries are exhausted
+        """
+        last_error = "unknown"
+        for attempt in range(retries):
+            try:
+                return await operation()
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                logger.warning(
+                    "[%s] %s attempt %d/%d failed: %s",
+                    self.name.upper(),
+                    operation_name,
+                    attempt + 1,
+                    retries,
+                    last_error,
+                )
+                if attempt < retries - 1:
+                    wait_time = min(2 ** attempt, 30)
+                    await asyncio.sleep(wait_time)
+
+        raise RuntimeError(
+            f"{self.name} {operation_name} failed after {retries} retries: {last_error}"
+        )

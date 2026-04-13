@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
@@ -10,6 +9,9 @@ from app.services.llm.base import BaseLLMProvider
 from app.services.llm.schemas import ChatOptions, ChatResult
 
 logger = logging.getLogger(__name__)
+
+# Shared timeout configuration
+TIMEOUT_CONFIG = httpx.Timeout(connect=10.0, read=1200.0, write=30.0, pool=5.0)
 
 
 class VolcanoProvider(BaseLLMProvider):
@@ -27,7 +29,7 @@ class VolcanoProvider(BaseLLMProvider):
         model: str = "",
         timeout: int = 1200,
         max_tokens: int = 131072,
-        api_style: str = "chat_completions",  # or "responses"
+        api_style: str = "chat_completions",
         supports_response_format: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -42,9 +44,7 @@ class VolcanoProvider(BaseLLMProvider):
             logger.warning("[LLM] Volcano API key is empty!")
 
     def _get_headers(self) -> dict[str, str]:
-        headers: dict[str, str] = {
-            "Content-Type": "application/json",
-        }
+        headers: dict[str, str] = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
@@ -58,73 +58,36 @@ class VolcanoProvider(BaseLLMProvider):
         opts = options or ChatOptions()
         max_tokens = opts.max_tokens or self.max_tokens
         timeout = opts.timeout or self.timeout
-        retries = opts.retries
 
-        logger.info(
-            "[LLM] Volcano request: model=%s api_style=%s",
-            self.model,
-            self.api_style,
-        )
+        logger.info("[LLM] Volcano request: model=%s api_style=%s", self.model, self.api_style)
 
-        last_error = "unknown"
-        for attempt in range(retries):
-            try:
-                if self.api_style == "responses":
-                    result = await self._call_responses_api(
-                        system_prompt, user_prompt, max_tokens, timeout, opts
-                    )
-                else:
-                    result = await self._call_chat_completions_api(
-                        system_prompt, user_prompt, max_tokens, timeout, opts
-                    )
+        async def _call() -> ChatResult:
+            if self.api_style == "responses":
+                return await self._call_responses_api(system_prompt, user_prompt, max_tokens, opts)
+            return await self._call_chat_completions_api(system_prompt, user_prompt, max_tokens, opts)
 
-                logger.info("[LLM] Volcano success")
-                return result
-
-            except Exception as exc:
-                last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
-                logger.warning(
-                    "[LLM] Volcano attempt %d/%d failed: %s",
-                    attempt + 1,
-                    retries,
-                    last_error,
-                )
-                if attempt < retries - 1:
-                    wait_time = min(2 ** attempt, 30)
-                    await asyncio.sleep(wait_time)
-
-        raise RuntimeError(f"Volcano LLM failed after {retries} retries: {last_error}")
+        return await self._execute_with_retry(_call, opts.retries, "chat_json")
 
     async def _call_chat_completions_api(
         self,
         system_prompt: str,
         user_prompt: str,
         max_tokens: int,
-        timeout: int,
         opts: ChatOptions,
     ) -> ChatResult:
         """Call chat completions API."""
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
-
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
             "max_tokens": max_tokens,
         }
+        if self.supports_response_format and opts.response_format:
+            payload["response_format"] = opts.response_format
 
-        if self.supports_response_format:
-            payload["response_format"] = opts.response_format or {"type": "json_object"}
-
-        timeout_config = httpx.Timeout(
-            connect=10.0,
-            read=float(timeout),
-            write=30.0,
-            pool=5.0,
-        )
-
+        timeout_config = httpx.Timeout(connect=10.0, read=float(self.timeout), write=30.0, pool=5.0)
         async with httpx.AsyncClient(timeout=timeout_config) as client:
             response = await client.post(
                 f"{self.base_url}/chat/completions",
@@ -135,10 +98,8 @@ class VolcanoProvider(BaseLLMProvider):
             data = response.json()
 
         content = data["choices"][0]["message"]["content"]
-        result = self._extract_json(content)
-
         return ChatResult(
-            content=result,
+            content=self._extract_json(content),
             raw_response=content,
             provider=self.name,
             model=self.model,
@@ -150,29 +111,31 @@ class VolcanoProvider(BaseLLMProvider):
         system_prompt: str,
         user_prompt: str,
         max_tokens: int,
-        timeout: int,
         opts: ChatOptions,
     ) -> ChatResult:
         """Call responses API (Volcano specific format)."""
         payload: dict[str, Any] = {
             "model": self.model,
-            "input": f"[SYSTEM]\n{system_prompt}\n\n[USER]\n{user_prompt}",
+            "input": [
+                {
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": system_prompt}],
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": user_prompt}],
+                },
+            ],
             "max_output_tokens": max_tokens,
         }
-
-        if opts.response_format and self.supports_response_format:
-            payload["response_format"] = opts.response_format
-
+        if opts.response_format:
+            logger.warning(
+                "[LLM] response_format not supported by responses API: model=%s", self.model
+            )
         if opts.extra_body:
             payload["extra_body"] = opts.extra_body
 
-        timeout_config = httpx.Timeout(
-            connect=10.0,
-            read=float(timeout),
-            write=30.0,
-            pool=5.0,
-        )
-
+        timeout_config = httpx.Timeout(connect=10.0, read=float(self.timeout), write=30.0, pool=5.0)
         async with httpx.AsyncClient(timeout=timeout_config) as client:
             response = await client.post(
                 f"{self.base_url}/responses",
@@ -182,21 +145,9 @@ class VolcanoProvider(BaseLLMProvider):
             response.raise_for_status()
             data = response.json()
 
-        # Extract content from responses API format
-        content = ""
-        if "output_text" in data:
-            content = data["output_text"]
-        else:
-            output_items = data.get("output", [])
-            for item in output_items:
-                for part in item.get("content", []):
-                    if part.get("type") in {"output_text", "text"} and part.get("text"):
-                        content += part["text"]
-
-        result = self._extract_json(content)
-
+        content = self._extract_responses_content(data)
         return ChatResult(
-            content=result,
+            content=self._extract_json(content),
             raw_response=content,
             provider=self.name,
             model=self.model,
@@ -211,63 +162,86 @@ class VolcanoProvider(BaseLLMProvider):
     ) -> str:
         opts = options or ChatOptions()
         max_tokens = opts.max_tokens or 256
-        timeout = opts.timeout or self.timeout
-        retries = opts.retries
 
-        last_error = "unknown"
-        for attempt in range(retries):
-            try:
-                if self.api_style == "responses":
-                    payload: dict[str, Any] = {
-                        "model": self.model,
-                        "input": f"[SYSTEM]\n{system_prompt}\n\n[USER]\n{user_prompt}",
-                        "max_output_tokens": min(max_tokens, 2048),
-                    }
-                    if opts.extra_body:
-                        payload["extra_body"] = opts.extra_body
-                    url = f"{self.base_url}/responses"
-                else:
-                    payload = {
-                        "model": self.model,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "max_tokens": max_tokens,
-                    }
-                    url = f"{self.base_url}/chat/completions"
+        async def _call() -> str:
+            if self.api_style == "responses":
+                return await self._call_responses_text(system_prompt, user_prompt, max_tokens, opts)
+            return await self._call_chat_completions_text(system_prompt, user_prompt, max_tokens, opts)
 
-                timeout_config = httpx.Timeout(
-                    connect=10.0,
-                    read=float(timeout),
-                    write=30.0,
-                    pool=5.0,
-                )
+        return await self._execute_with_retry(_call, opts.retries, "chat_text")
 
-                async with httpx.AsyncClient(timeout=timeout_config) as client:
-                    response = await client.post(
-                        url,
-                        headers=self._get_headers(),
-                        json=payload,
-                    )
-                    response.raise_for_status()
-                    data = response.json()
+    async def _call_chat_completions_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int,
+        opts: ChatOptions,
+    ) -> str:
+        """Call chat completions API for text response."""
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "max_tokens": max_tokens,
+        }
+        timeout_config = httpx.Timeout(connect=10.0, read=float(self.timeout), write=30.0, pool=5.0)
+        async with httpx.AsyncClient(timeout=timeout_config) as client:
+            response = await client.post(
+                f"{self.base_url}/chat/completions",
+                headers=self._get_headers(),
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+            return data["choices"][0]["message"]["content"].strip()
 
-                if self.api_style == "responses":
-                    content = data.get("output_text", "")
-                    if not content:
-                        for item in data.get("output", []):
-                            for part in item.get("content", []):
-                                if part.get("type") in {"output_text", "text"} and part.get("text"):
-                                    content += part["text"]
-                else:
-                    content = data["choices"][0]["message"]["content"]
+    async def _call_responses_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int,
+        opts: ChatOptions,
+    ) -> str:
+        """Call responses API for text response."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "input": [
+                {
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": system_prompt}],
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": user_prompt}],
+                },
+            ],
+            "max_output_tokens": min(max_tokens, 2048),
+        }
+        if opts.extra_body:
+            payload["extra_body"] = opts.extra_body
 
-                return content.strip()
+        timeout_config = httpx.Timeout(connect=10.0, read=float(self.timeout), write=30.0, pool=5.0)
+        async with httpx.AsyncClient(timeout=timeout_config) as client:
+            response = await client.post(
+                f"{self.base_url}/responses",
+                headers=self._get_headers(),
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+            return self._extract_responses_content(data).strip()
 
-            except Exception as exc:
-                last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
-                if attempt < retries - 1:
-                    await asyncio.sleep(min(2 ** attempt, 30))
-
-        raise RuntimeError(f"Volcano LLM text chat failed after {retries} retries: {last_error}")
+    @staticmethod
+    def _extract_responses_content(data: dict[str, Any]) -> str:
+        """Extract plain text content from Volcano responses API payload."""
+        if content := data.get("output_text"):
+            return content
+        chunks: list[str] = []
+        for item in data.get("output", []):
+            for part in item.get("content", []):
+                if text := part.get("text"):
+                    if part.get("type") in {"output_text", "text"}:
+                        chunks.append(text)
+        return "".join(chunks)

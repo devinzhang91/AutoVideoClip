@@ -186,6 +186,29 @@ class ASRService:
                     await asyncio.sleep(wait_time)
                 else:
                     raise
+            except (ConnectionError, ConnectionResetError, ConnectionAbortedError, ConnectionRefusedError) as exc:
+                # Network errors should be retried
+                last_error = exc
+                if attempt < max_retries - 1:
+                    wait_time = min(2 ** attempt, 30)
+                    logger.warning(
+                        "[ASR] Connection error (attempt %d/%d), retrying in %ds: %s",
+                        attempt + 1,
+                        max_retries,
+                        wait_time,
+                        exc,
+                    )
+                    await asyncio.sleep(wait_time)
+                else:
+                    # All retries exhausted, try fallback
+                    if fallback_to_local:
+                        logger.warning("[ASR] Connection failed, falling back to local ASR: %s", exc)
+                        return await self._get_funasr().recognize(
+                            audio_path=audio_path,
+                            video_index=video_index,
+                            options=options,
+                        )
+                    raise RuntimeError(f"volcano asr connection failed: {exc}") from exc
             except Exception as exc:
                 if fallback_to_local:
                     logger.warning(

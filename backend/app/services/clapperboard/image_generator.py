@@ -80,7 +80,6 @@ class ImageGenerator:
                 width, height = 1080, 1920
             elif size == "1536x2730":
                 width, height = 1536, 2730
-                width, height = 1080, 1920
             elif "x" in size.lower():
                 parts = size.lower().split("x")
                 width, height = int(parts[0]), int(parts[1])

@@ -39,7 +39,7 @@ class ClapperboardOptions(BaseModel):
 
 
 class TaskCreateRequest(BaseModel):
-    script: str = Field(min_length=1)
+    script: str = Field(..., min_length=0)
     smart_editing_strategy: Literal["none", "optimize", "condense"] = Field(
         default="none",
         description="智能剪辑策略: none=不使用, optimize=优化, condense=精简"

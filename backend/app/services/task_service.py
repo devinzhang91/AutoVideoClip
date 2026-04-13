@@ -66,9 +66,6 @@ class TaskService:
         """routes.py 直接引用，供 clapperboard / cover 文件路由使用。"""
         return self._fm
 
-    def _now(self) -> str:
-        return utc_now_iso()
-
     @staticmethod
     def _clamp_clapperboard_max_scenes(value: Any, default: int) -> int:
         try:
@@ -144,7 +141,7 @@ class TaskService:
         cover_cfg = self._normalize_cover_config(cover)
         config = {
             "task_id": task_id,
-            "created_at": self._now(),
+            "created_at": utc_now_iso(),
             "script": script,
             "videos": [],
             "smart_editing_strategy": smart_editing_strategy,
@@ -163,7 +160,7 @@ class TaskService:
                 "task_id": task_id,
                 "enabled": bool(cover_cfg.get("enabled", False)),
                 "status": "pending" if cover_cfg.get("enabled", False) else "disabled",
-                "updated_at": self._now(),
+                "updated_at": utc_now_iso(),
             },
         )
         self.pipeline_service._update_status(task_id, "created", 0, "pending")
@@ -268,7 +265,7 @@ class TaskService:
             export_result = {
                 "task_id": task_id,
                 "export_type": "jianying_draft",
-                "export_time": self._now(),
+                "export_time": utc_now_iso(),
                 "draft_path": result.get("draft_path"),
                 "draft_name": result.get("draft_name"),
             }
@@ -302,7 +299,7 @@ class TaskService:
             export_result = {
                 "task_id": task_id,
                 "export_type": "ffmpeg_video",
-                "export_time": self._now(),
+                "export_time": utc_now_iso(),
                 "video_path": result.get("video_path"),
                 "video_url": result.get("video_url"),
             }

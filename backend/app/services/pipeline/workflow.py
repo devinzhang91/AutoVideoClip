@@ -8,12 +8,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from app.config import (
-    load_llm_config,
-    load_subtitle_style_config,
-    load_system_config,
-    load_transition_config,
-)
 from app.core.model_config import ModelConfig
 from app.models.asr import ASROptions, ASRResult
 from app.services.asr import ASRService
@@ -42,6 +36,7 @@ from app.services.pipeline.constants import (
     MAX_ASR_CONCURRENCY,
     MAX_LLM_CORRECTION_CONCURRENCY,
 )
+from app.services.vibe.fallback import build_passthrough_correction_item
 
 logger = logging.getLogger(__name__)
 
@@ -178,9 +173,6 @@ class PipelineService:
         logger.info("[PipelineService] ASR provider=%s concurrency=%d, LLM provider=%s concurrency=%d",
                     asr_provider, self._asr_concurrency, llm_provider, self._llm_correction_concurrency)
 
-    def _now(self) -> str:
-        return utc_now_iso()
-
     def _update_status(
         self, task_id: str, step: str, progress: int, status: str, message: str | None = None
     ) -> None:
@@ -192,7 +184,7 @@ class PipelineService:
                 "progress": progress,
                 "status": status,
                 "message": message,
-                "updated_at": self._now(),
+                "updated_at": utc_now_iso(),
             },
         )
 
@@ -201,6 +193,51 @@ class PipelineService:
             return read_json(path)
         except Exception:
             return {}
+
+    @staticmethod
+    def _build_clapperboard_script(
+        original_script: str,
+        correction_data: dict[str, Any] | None,
+        asr_utterances_by_video: list[dict[str, Any]] | None,
+    ) -> str:
+        """Build best-effort script for clapperboard scene splitting.
+
+        Priority:
+        1) user input script
+        2) LLM corrected_script
+        3) corrected_merged_text by video
+        4) ASR merged_text by video
+        """
+        script = str(original_script or "").strip()
+        if script:
+            return script
+
+        correction = correction_data or {}
+        corrected_script = str(correction.get("corrected_script", "") or "").strip()
+        if corrected_script:
+            return corrected_script
+
+        utterances = correction.get("utterances_by_video", []) or []
+        corrected_parts = [
+            str(item.get("corrected_merged_text", "") or "").strip()
+            for item in utterances
+            if isinstance(item, dict)
+        ]
+        corrected_parts = [part for part in corrected_parts if part]
+        if corrected_parts:
+            return "\n".join(corrected_parts)
+
+        asr_items = asr_utterances_by_video or []
+        merged_parts = [
+            str(item.get("merged_text", "") or "").strip()
+            for item in asr_items
+            if isinstance(item, dict)
+        ]
+        merged_parts = [part for part in merged_parts if part]
+        if merged_parts:
+            return "\n".join(merged_parts)
+
+        return ""
 
     async def process_task(self, task_id: str) -> dict[str, Any]:
         """Process a task through the complete workflow."""
@@ -222,7 +259,8 @@ class PipelineService:
         step_logger = StepLogger(task_id)
 
         try:
-            if clapperboard_enabled:
+            # If user script is empty, delay clapperboard preparation until corrected_script is ready.
+            if clapperboard_enabled and script.strip():
                 clapperboard_prepare_task = asyncio.create_task(
                     self.clapperboard_orchestrator.prepare_initial(task_id, script, clapperboard_cfg)
                 )
@@ -256,6 +294,26 @@ class PipelineService:
                 correction_data, chapters_data, segment_sorting_data = await self._process_normal_mode(
                     task_id, script, asr_result["utterances_by_video"], enable_chapters, step_logger
                 )
+
+            if clapperboard_enabled and clapperboard_prepare_task is None:
+                clapperboard_script = self._build_clapperboard_script(
+                    script,
+                    correction_data,
+                    asr_result.get("utterances_by_video", []),
+                )
+                if clapperboard_script:
+                    clapperboard_prepare_task = asyncio.create_task(
+                        self.clapperboard_orchestrator.prepare_initial(
+                            task_id,
+                            clapperboard_script,
+                            clapperboard_cfg,
+                        )
+                    )
+                else:
+                    logger.warning(
+                        "[PipelineService] Clapperboard enabled but no script available after correction: task=%s",
+                        task_id,
+                    )
 
             task_manager.check_stop()
 
@@ -406,7 +464,7 @@ class PipelineService:
 
         asr_data = {
             "task_id": task_id,
-            "generated_at": self._now(),
+            "generated_at": utc_now_iso(),
             "total_segments": len(asr_segments),
             "segments": asr_segments,
             "utterances_by_video": utterances_by_video,
@@ -426,7 +484,7 @@ class PipelineService:
 
         segment_sorting_data = vibe_result["segment_sorting"]
         segment_sorting_data["task_id"] = task_id
-        segment_sorting_data["generated_at"] = self._now()
+        segment_sorting_data["generated_at"] = utc_now_iso()
         write_json(self.fm.segment_sorting_file(task_id), segment_sorting_data)
 
         correction_data = vibe_result["correction"]
@@ -460,7 +518,7 @@ class PipelineService:
             script=script, utterances_by_video=utterances_by_video
         )
         segment_sorting_data["task_id"] = task_id
-        segment_sorting_data["generated_at"] = self._now()
+        segment_sorting_data["generated_at"] = utc_now_iso()
         write_json(self.fm.segment_sorting_file(task_id), segment_sorting_data)
 
         sorted_utterances_by_video = segment_sorting_data.get("sorted_utterances_by_video", utterances_by_video)
@@ -497,6 +555,7 @@ class PipelineService:
 
         correction_prompt = load_prompt_template("correction_prompt.json")
         total_chunks = len(sorted_utterances_by_video)
+        has_user_script = bool(script.strip())
 
         async def correct_one_chunk(item: dict[str, Any], index: int) -> dict[str, Any]:
             async with self._llm_correction_semaphore:
@@ -507,6 +566,7 @@ class PipelineService:
                 ]
                 c_system, c_user, c_response_format = build_prompt(
                     correction_prompt,
+                    script_mode="user_script" if has_user_script else "asr_only",
                     script=chunk_script,
                     merged_text_by_video=chunk_merged_text_by_video,
                     json_schema=correction_prompt.get("json_schema", {}),
@@ -534,18 +594,22 @@ class PipelineService:
             expected_count = int(chunk.get("source_utterance_count", 0) or 0)
             actual_count = sum(len(v.get("sentences", []) or []) for v in chunk_utterances if isinstance(v, dict))
 
-            if is_low_sentence_coverage(expected_count, actual_count):
-                from app.services.vibe.fallback import build_passthrough_correction_item
+            source_item = chunk.get("source_item", {}) if isinstance(chunk.get("source_item", {}), dict) else {}
 
-                source_item = chunk.get("source_item", {}) if isinstance(chunk.get("source_item", {}), dict) else {}
-                corrected_merged_text = ""
-                if chunk_utterances and isinstance(chunk_utterances[0], dict):
-                    corrected_merged_text = str(chunk_utterances[0].get("corrected_merged_text", "") or "")
-
-                fallback_item = build_passthrough_correction_item(source_item=source_item, corrected_merged_text=corrected_merged_text)
+            if not chunk_utterances:
+                fallback_item = build_passthrough_correction_item(
+                    source_item=source_item,
+                    corrected_merged_text=str(result.get("corrected_script", "") or ""),
+                )
                 chunk_utterances = [fallback_item]
                 logger.warning(
-                    "[PipelineService] Low correction sentence coverage, fallback to ASR passthrough: "
+                    "[PipelineService] Empty correction result, fallback to ASR passthrough: "
+                    "task=%s video=%s expected=%d actual=%d",
+                    task_id, chunk.get("video_index"), expected_count, actual_count
+                )
+            elif is_low_sentence_coverage(expected_count, actual_count):
+                logger.warning(
+                    "[PipelineService] Low correction sentence coverage, keep LLM output: "
                     "task=%s video=%s expected=%d actual=%d",
                     task_id, chunk.get("video_index"), expected_count, actual_count
                 )
@@ -561,7 +625,11 @@ class PipelineService:
         correction_data = {
             "corrected_script": "\n".join(corrected_script_parts) if corrected_script_parts else script,
             "utterances_by_video": merged_utterances_by_video,
-            "summary": {"chunks": len(correction_chunk_results), "concurrency": self._llm_correction_concurrency},
+            "summary": {
+                "chunks": len(correction_chunk_results),
+                "concurrency": getattr(self, "_llm_correction_concurrency", 1),
+            },
+            "input_mode": "user_script" if has_user_script else "asr_only",
         }
 
         for video_item in correction_data.get("utterances_by_video", []) or []:
@@ -593,7 +661,7 @@ class PipelineService:
 
         alignment_data = {
             "task_id": task_id,
-            "generated_at": self._now(),
+            "generated_at": utc_now_iso(),
             "strategy": alignment_result.get("strategy", "A"),
             "segments": alignment_result.get("segments", []),
             "llm_calls": alignment_result.get("llm_calls", 0),

@@ -55,7 +55,7 @@
       "扁平矢量": "flat design illustration, vector art style, thick bold black outlines, simple rounded shapes, infographic aesthetic, educational explainer video style, solid flat colors, no gradients, minimal shading, clean light background",
       "科学严谨": "scientific illustration, realistic rendering, detailed accuracy, clean composition, professional documentation style, neutral lighting, light background, no artistic interpretation"
     },
-    "user_prompt_template": "## 文章上下文\n摘要：{article_summary}\n关键词：{article_keywords}\n\n## 分镜内容\n{segment_text}\n\n## 要求\n1. 英文输出\n2. 无中文文字\n3. 符合文章主题\n4. 科普风格，避免真实摄影\n5. 追加风格：{style_description}\n\n## 输出格式\n{json_schema}",
+    "user_prompt_template": "## 文章上下文\n摘要：{article_summary}\n关键词：{article_keywords}\n\n## 分镜内容\n{segment_text}\n\n## 要求\n1. 英文输出\n2. 无中文文字\n3. 符合文章主题\n4. 科普风格，避免真实摄影\n5. 追加风格：{style_description}\n\n## 输出约束（必须严格遵守）\n1. 只输出一个JSON对象，不要输出任何解释文字\n2. 只允许一个字段：prompt\n3. 禁止输出任何schema字段：type、properties、required、additionalProperties\n4. 输出示例：{{\"prompt\":\"flat vector science infographic ...\"}}",
     "json_schema": {
       "type": "object",
       "properties": {

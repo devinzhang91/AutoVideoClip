@@ -11,8 +11,6 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from app.services.asr.base import BaseASRProvider
 from app.services.asr.schemas import ASROptions, ASRResult, ASRSegment, WordInfo
 
@@ -136,98 +134,6 @@ class QwenASRProvider(BaseASRProvider):
         except Exception as exc:
             logger.exception("[ASR] Failed to load Qwen ASR model from %s", self.model_path)
             raise RuntimeError(f"Failed to load Qwen ASR model: {exc}") from exc
-
-    def _parse_chunks(self, chunks: list[dict], video_index: int) -> list[ASRSegment]:
-        """Parse pipeline output chunks into ASRSegments.
-
-        The Qwen ASR pipeline returns word-level chunks. We need to group them
-        into sentence-level segments while preserving word timestamps.
-        """
-        if not chunks:
-            return []
-
-        segments: list[ASRSegment] = []
-        current_words: list[WordInfo] = []
-        segment_start_ms = 0.0
-        seg_idx = 0
-
-        for chunk in chunks:
-            text = chunk.get("text", "").strip()
-            timestamp = chunk.get("timestamp")
-
-            if not text or timestamp is None:
-                continue
-
-            # Parse timestamp (format varies: can be tuple or dict)
-            if isinstance(timestamp, (list, tuple)) and len(timestamp) >= 2:
-                start_s, end_s = timestamp[0], timestamp[1]
-            elif isinstance(timestamp, dict):
-                start_s = timestamp.get("start", 0.0)
-                end_s = timestamp.get("end", start_s + 0.5)
-            else:
-                # Fallback: estimate from previous
-                start_s = (segment_start_ms / 1000.0) + len(current_words) * 0.2
-                end_s = start_s + 0.5
-
-            # Convert to milliseconds
-            start_ms = float(start_s) * 1000.0
-            end_ms = float(end_s) * 1000.0 if end_s else start_ms + 500.0
-
-            # Create word info
-            word_info = WordInfo(
-                text=text,
-                start_time=start_ms,
-                end_time=end_ms,
-                blank_duration=0,
-            )
-
-            current_words.append(word_info)
-
-            # Check for sentence boundaries (punctuation marks)
-            # Chinese sentence-ending punctuation: 。！？；
-            # English sentence-ending punctuation: . ! ? ;
-            is_sentence_end = any(c in text for c in "。！？；.!?;")
-
-            # Also check for natural pauses (gap > 1 second)
-            is_long_pause = False
-            if len(current_words) > 1:
-                prev_word = current_words[-2]
-                gap_ms = start_ms - prev_word.end_time
-                is_long_pause = gap_ms > 1000.0
-
-            if is_sentence_end or is_long_pause:
-                # Create a segment from accumulated words
-                if current_words:
-                    seg_text = "".join(w.text for w in current_words)
-                    segments.append(
-                        ASRSegment(
-                            id=f"seg_{video_index}_{seg_idx}",
-                            start_time=current_words[0].start_time,
-                            end_time=current_words[-1].end_time,
-                            text=seg_text,
-                            confidence=1.0,  # Qwen doesn't provide confidence scores
-                            words=current_words.copy(),
-                        )
-                    )
-                    seg_idx += 1
-                    current_words = []
-                    segment_start_ms = end_ms
-
-        # Handle remaining words as final segment
-        if current_words:
-            seg_text = "".join(w.text for w in current_words)
-            segments.append(
-                ASRSegment(
-                    id=f"seg_{video_index}_{seg_idx}",
-                    start_time=current_words[0].start_time,
-                    end_time=current_words[-1].end_time,
-                    text=seg_text,
-                    confidence=1.0,
-                    words=current_words.copy(),
-                )
-            )
-
-        return segments
 
     def _fallback_grouping(self, text: str, chunks: list[dict], video_index: int) -> list[ASRSegment]:
         """Fallback method: group text into sentence-like segments."""
@@ -513,8 +419,11 @@ class QwenASRProvider(BaseASRProvider):
             logger.warning("[ASR] No words parsed from alignment, falling back")
             return self._fallback_grouping(text, [], video_index)
 
-        # Group words into sentences
-        segments = []
+        return self._group_words_to_segments(words, video_index)
+
+    def _group_words_to_segments(self, words: list[WordInfo], video_index: int) -> list[ASRSegment]:
+        """Group word-level timestamps into sentence-level segments."""
+        segments: list[ASRSegment] = []
         current_words: list[WordInfo] = []
         seg_idx = 0
 
@@ -522,9 +431,7 @@ class QwenASRProvider(BaseASRProvider):
             current_words.append(word)
 
             # Check for sentence boundaries
-            is_sentence_end = any(c in word.text for c in "。！？；.!?;")
-
-            if is_sentence_end:
+            if any(c in word.text for c in "。！？；.!?;"):
                 seg_text = "".join(w.text for w in current_words)
                 segments.append(
                     ASRSegment(
@@ -539,7 +446,7 @@ class QwenASRProvider(BaseASRProvider):
                 seg_idx += 1
                 current_words = []
 
-        # Handle remaining words
+        # Handle remaining words as final segment
         if current_words:
             seg_text = "".join(w.text for w in current_words)
             segments.append(
@@ -556,20 +463,19 @@ class QwenASRProvider(BaseASRProvider):
         return segments
 
     def _parse_with_timestamps(self, result: Any, video_index: int) -> list[ASRSegment]:
-        """Parse result with word-level timestamps from forced aligner."""
-        words = []
+        """Parse result with word-level timestamps from forced aligner (legacy format)."""
         text = result.text if hasattr(result, "text") else ""
         timestamps = result.timestamps if hasattr(result, "timestamps") else []
 
         if not timestamps:
             return self._fallback_grouping(text, [], video_index)
 
-        # Parse timestamps - format depends on qwen-asr output
+        # Parse timestamps into WordInfo list
+        words: list[WordInfo] = []
         for i, ts in enumerate(timestamps):
             if isinstance(ts, (list, tuple)) and len(ts) >= 2:
                 start_ms = float(ts[0]) * 1000.0
                 end_ms = float(ts[1]) * 1000.0
-                # Try to get word text from the result
                 word_text = getattr(result, "words", [None] * len(timestamps))[i] if hasattr(result, "words") else ""
                 if not word_text:
                     word_text = text[i] if i < len(text) else ""
@@ -584,47 +490,7 @@ class QwenASRProvider(BaseASRProvider):
         if not words:
             return self._fallback_grouping(text, [], video_index)
 
-        # Group words into sentences
-        segments = []
-        current_words: list[WordInfo] = []
-        seg_idx = 0
-
-        for word in words:
-            current_words.append(word)
-
-            # Check for sentence boundaries
-            is_sentence_end = any(c in word.text for c in "。！？；.!?;")
-
-            if is_sentence_end:
-                seg_text = "".join(w.text for w in current_words)
-                segments.append(
-                    ASRSegment(
-                        id=f"seg_{video_index}_{seg_idx}",
-                        start_time=current_words[0].start_time,
-                        end_time=current_words[-1].end_time,
-                        text=seg_text,
-                        confidence=1.0,
-                        words=current_words.copy(),
-                    )
-                )
-                seg_idx += 1
-                current_words = []
-
-        # Handle remaining words
-        if current_words:
-            seg_text = "".join(w.text for w in current_words)
-            segments.append(
-                ASRSegment(
-                    id=f"seg_{video_index}_{seg_idx}",
-                    start_time=current_words[0].start_time,
-                    end_time=current_words[-1].end_time,
-                    text=seg_text,
-                    confidence=1.0,
-                    words=current_words.copy(),
-                )
-            )
-
-        return segments
+        return self._group_words_to_segments(words, video_index)
 
     async def align_text(
         self,
