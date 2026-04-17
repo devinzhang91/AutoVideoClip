@@ -34,9 +34,8 @@ test/
 # Results logs
 runtime/
 
-#Remotion cache
-remotion/node_modules/.cache
-remotion/node_modules/.remotion/chrome-headless-shell
+# Remotion - exclude entire node_modules (contains native binaries, 5GB+)
+remotion/node_modules/
 
 # Environment variables (sensitive data)
 .env

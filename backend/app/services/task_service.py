@@ -112,6 +112,8 @@ class TaskService:
         cfg["keyword"] = str(cfg.get("keyword", "") or "").strip()
         cfg["use_script_cover"] = bool(cfg.get("use_script_cover", False))
         cfg["image_model"] = str(cfg.get("image_model", "") or "").strip()
+        cfg["aspect_ratio"] = str(cfg.get("aspect_ratio", "") or "").strip()
+        cfg["image_size"] = str(cfg.get("image_size", "") or "").strip()
         try:
             frame_ms = int(cfg.get("frame_ms", 30) or 30)
         except (TypeError, ValueError):
@@ -139,6 +141,9 @@ class TaskService:
             system_clapperboard=self.system_config.get("clapperboard", {}),
         )
         cover_cfg = self._normalize_cover_config(cover)
+        # 封面比例/规格默认与分镜配置保持一致。
+        cover_cfg["aspect_ratio"] = str(clapperboard_cfg.get("aspect_ratio") or cover_cfg.get("aspect_ratio") or "9:16")
+        cover_cfg["image_size"] = str(clapperboard_cfg.get("image_size") or cover_cfg.get("image_size") or "2K")
         config = {
             "task_id": task_id,
             "created_at": utc_now_iso(),

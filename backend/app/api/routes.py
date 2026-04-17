@@ -506,8 +506,13 @@ def get_cover_status(task_id: str) -> CoverStatusResponse:
         status=data.get("status", "not_started"),
         title=data.get("title"),
         keyword=data.get("keyword"),
+        title_source=data.get("title_source"),
+        keyword_source=data.get("keyword_source"),
+        title_generation_fallback=data.get("title_generation_fallback"),
+        keyword_generation_fallback=data.get("keyword_generation_fallback"),
         mode=data.get("mode"),
         prompt=data.get("prompt"),
+        aspect_ratio=data.get("aspect_ratio"),
         cover_path=data.get("cover_path"),
         error=data.get("error"),
     )

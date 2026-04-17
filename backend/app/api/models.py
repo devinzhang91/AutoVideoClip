@@ -13,6 +13,8 @@ class CoverOptions(BaseModel):
     keyword: str = Field(default="", description="高亮关键字（色号 #00F8FD），为空时从标题中自动提取")
     use_script_cover: bool = Field(default=False, description="是否根据文案内容提取关键词增强封面 prompt")
     image_model: str = Field(default="", description="图像生成模型，为空时用系统默认")
+    aspect_ratio: str = Field(default="9:16", description="封面比例，默认与分镜比例保持一致")
+    image_size: str = Field(default="2K", description="封面图片规格，默认与分镜规格保持一致")
     frame_ms: int = Field(default=30, ge=1, le=5000, description="封面在主轨道的持续时长（毫秒），默认 30ms（≈1帧@30fps）")
 
 
@@ -155,7 +157,12 @@ class CoverStatusResponse(BaseModel):
     status: str
     title: str | None = None
     keyword: str | None = None
+    title_source: str | None = None  # "user" | "auto"
+    keyword_source: str | None = None  # "user" | "auto"
+    title_generation_fallback: bool | None = None
+    keyword_generation_fallback: bool | None = None
     mode: str | None = None  # "t2i" | "i2i"
     prompt: str | None = None
+    aspect_ratio: str | None = None
     cover_path: str | None = None
     error: str | None = None

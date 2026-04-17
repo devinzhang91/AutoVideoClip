@@ -231,17 +231,40 @@ class VolcanoProvider(BaseLLMProvider):
             )
             response.raise_for_status()
             data = response.json()
-            return self._extract_responses_content(data).strip()
+            content = self._extract_responses_content(data).strip()
+            if content:
+                return content
+
+            # 实测某些模型在 responses API 会返回空文本，回退到 chat/completions 提升稳定性。
+            logger.warning(
+                "[LLM] Volcano responses returned empty text, fallback to chat/completions: model=%s response_id=%s status=%s",
+                self.model,
+                data.get("id", ""),
+                data.get("status", ""),
+            )
+            return await self._call_chat_completions_text(system_prompt, user_prompt, max_tokens, opts)
+
+    @staticmethod
+    def _text_value(value: Any) -> str:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            # 兼容 {"value": "..."} 这类结构。
+            nested = value.get("value")
+            return nested if isinstance(nested, str) else ""
+        return ""
 
     @staticmethod
     def _extract_responses_content(data: dict[str, Any]) -> str:
         """Extract plain text content from Volcano responses API payload."""
-        if content := data.get("output_text"):
-            return content
+        output_text = VolcanoProvider._text_value(data.get("output_text"))
+        if output_text:
+            return output_text
         chunks: list[str] = []
         for item in data.get("output", []):
             for part in item.get("content", []):
-                if text := part.get("text"):
-                    if part.get("type") in {"output_text", "text"}:
-                        chunks.append(text)
+                part_type = part.get("type")
+                text = VolcanoProvider._text_value(part.get("text"))
+                if text and part_type in {"output_text", "text"}:
+                    chunks.append(text)
         return "".join(chunks)

@@ -152,12 +152,16 @@ function buildClapperboardConfig(els, enableClapperboard) {
 }
 
 function buildCoverConfig(els, enableCover) {
+  const aspectRatio = "9:16";
+  const imageSize = "2K";
   return {
     enabled: enableCover,
     title: (els.coverTitle?.value || "").trim(),
     keyword: (els.coverKeyword?.value || "").trim(),
     use_script_cover: els.coverUseScript ? els.coverUseScript.checked : false,
     image_model: (els.coverImageModel?.value || "").trim() || "doubao-seedream-4-5-251128",
+    aspect_ratio: aspectRatio,
+    image_size: imageSize,
     frame_ms: 30,
   };
 }
@@ -174,18 +178,30 @@ function renderCover(artifacts, els) {
   const modeText = cover.mode === "i2i" ? "图生图" : cover.mode === "t2i" ? "文生图" : "-";
   const title = cover.title || "-";
   const keyword = cover.keyword || "-";
+  const titleSource = cover.title_source || "";
+  const keywordSource = cover.keyword_source || "";
   const prompt = cover.prompt || "";
   const coverPath = cover.cover_path || "";
+  const hasScriptInput = ((els.script?.value || "").trim().length > 0);
 
+  // 当用户已填写"输入视频文案"时，不自动回填封面标题/关键词。
+  if (!hasScriptInput && els.coverTitle && title !== "-" && (titleSource === "auto" || !(els.coverTitle.value || "").trim())) {
+    els.coverTitle.value = title !== "-" ? title : "";
+  }
+  if (!hasScriptInput && els.coverKeyword && keyword !== "-" && (keywordSource === "auto" || !(els.coverKeyword.value || "").trim())) {
+    els.coverKeyword.value = keyword !== "-" ? keyword : "";
+  }
+
+  const sourceTag = (src) => src === "user" ? "用户" : src === "auto" ? "LLM生成" : "";
   if (els.coverStatus) {
-    els.coverStatus.textContent = `状态: ${status} | 模式: ${modeText} | 标题: ${title}`;
+    els.coverStatus.textContent = `状态: ${status} | 模式: ${modeText} | 标题: ${title}（${sourceTag(titleSource)}）`;
   }
   if (els.coverResult) {
     const imageUrl = coverPath ? `http://localhost:5481/api/tasks/${encodeURIComponent(state.taskId)}/cover/image?t=${Date.now()}` : "";
     const promptEscaped = (prompt || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     els.coverResult.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:8px;">
-        <div><strong>关键词:</strong> ${keyword}</div>
+        <div><strong>关键词:</strong> ${keyword} <span style="color:#888;font-size:11px;">（${sourceTag(keywordSource)}）</span></div>
         <div style="word-break:break-all;"><strong>Prompt:</strong> ${promptEscaped || "-"}</div>
         ${imageUrl ? `<img src="${imageUrl}" alt="cover" style="max-width:220px;border-radius:8px;border:1px solid #d0d7de;" />` : ""}
       </div>
