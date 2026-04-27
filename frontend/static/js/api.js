@@ -215,6 +215,17 @@ async function fetchAutoPath(type) {
   return resp.json();
 }
 
+async function fetchProviderModels() {
+  try {
+    const resp = await fetch(`${API_BASE}/api/providers/models`);
+    if (!resp.ok) return null;
+    return resp.json();
+  } catch (err) {
+    console.error("[API] fetchProviderModels error:", err);
+    return null;
+  }
+}
+
 export {
   API_BASE,
   createTask, uploadFiles, processTask, fetchStatus, fetchArtifacts,
@@ -223,5 +234,6 @@ export {
   fetchServiceStatus, stopService, clearService, restoreSession, clearOldData,
   fetchPreviewInfo, startPreview, renderVideo,
   exportJianyingDraft, exportFfmpegVideo, fetchExportStatus,
-  fetchAllConfigs, saveConfig, fetchPrompt, savePrompt, fetchAutoPath
+  fetchAllConfigs, saveConfig, fetchPrompt, savePrompt, fetchAutoPath,
+  fetchProviderModels
 };

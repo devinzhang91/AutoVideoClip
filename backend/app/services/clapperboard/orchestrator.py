@@ -309,6 +309,38 @@ class ClapperboardOrchestrator:
         image_items: list[dict[str, Any]] = await asyncio.gather(*(gen_one(scene) for scene in scenes))
         logger.info("[Clapperboard] image generation complete: %d/%d succeeded", sum(1 for item in image_items if item.get("status") == "completed"), len(image_items))
 
+        # Translate images if enabled
+        if config.get("enable_image_translation", False):
+            self._write_status(task_id, state="running", phase="image_translating", progress=38, message="图片文字翻译中")
+            scene_by_id = {str(s.get("scene_id")): s for s in scenes}
+            trans_sem = asyncio.Semaphore(MAX_IMAGE_GENERATION_CONCURRENCY)
+
+            async def translate_one(item: dict[str, Any]) -> dict[str, Any]:
+                scene_id = item.get("scene_id")
+                image_path = Path(item.get("image_path", ""))
+                if item.get("status") not in ("completed",) or not image_path.exists():
+                    return item
+                segment_text = str((scene_by_id.get(str(scene_id)) or {}).get("text", "")).strip()
+                if not segment_text:
+                    return item
+                async with trans_sem:
+                    result = await self.image_generator.translate(
+                        image_path=image_path,
+                        segment_text=segment_text,
+                        model=image_model,
+                        size=image_size,
+                        output_path=image_path,
+                        prompts_config=self.clapper_prompts,
+                    )
+                if result.get("success"):
+                    logger.info("[Clapperboard] image translated: scene=%s", scene_id)
+                    return {**item, "status": "translated", "translated": True, "translated_at": utc_now_iso()}
+                logger.warning("[Clapperboard] image translation failed for scene %s: %s", scene_id, result.get("error", ""))
+                return {**item, "translation_error": result.get("error", "")}
+
+            image_items = list(await asyncio.gather(*(translate_one(item) for item in image_items)))
+            logger.info("[Clapperboard] image translation complete: %d/%d translated", sum(1 for item in image_items if item.get("translated")), len(image_items))
+
         write_json(self.fm.clapperboard_images_file(task_id), {"task_id": task_id, "items": image_items})
 
     async def align_scene_durations(self, task_id: str, alignment_segments: list[dict[str, Any]]) -> dict[str, Any]:
@@ -370,7 +402,7 @@ class ClapperboardOrchestrator:
             key=lambda x: (safe_float(x.get("start_time", 0.0)), int(x.get("index", 0) or 0)),
         )
 
-        concurrency_cfg = int(cb_cfg.get("video_concurrency", 2) or 2)
+        concurrency_cfg = int(cb_cfg.get("video_concurrency", 3) or 3)
         max_concurrency = max(1, min(5, concurrency_cfg))
         sem = asyncio.Semaphore(max_concurrency)
 

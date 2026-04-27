@@ -697,6 +697,45 @@ def save_prompt(prompt_name: str, data: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@router.get("/providers/models")
+def get_provider_models() -> dict[str, Any]:
+    """返回根据 .env 配置可用的模型列表"""
+    import os
+    grs_key = os.environ.get("GRS_API_KEY", "").strip()
+    has_grs = bool(grs_key and grs_key not in ("", "your-apikey-here"))
+    volcano_key = os.environ.get("VOLCANO_API_KEY", "").strip()
+    has_volcano = bool(volcano_key)
+
+    image_models: list[dict] = []
+    video_models: list[dict] = []
+    llm_models: list[dict] = []
+
+    if has_grs:
+        image_models.append({"value": "nano-banana-2", "label": "nano-banana-2 (GRS AI)", "provider": "grs"})
+        video_models.append({"value": "sora-2", "label": "sora-2 (GRS AI)", "provider": "grs"})
+
+    if has_volcano:
+        image_models += [
+            {"value": "doubao-seedream-5-0-260128", "label": "doubao-seedream-5-0 (Volcano)", "provider": "volcano"},
+            {"value": "doubao-seedream-4-5-251128", "label": "doubao-seedream-4-5 (Volcano)", "provider": "volcano"},
+        ]
+        video_models += [
+            {"value": "doubao-seedance-2-0-fast-260128", "label": "doubao-seedance-2-0-fast (Volcano)", "provider": "volcano"},
+            {"value": "doubao-seedance-1-5-pro-251215", "label": "doubao-seedance-1-5-pro (Volcano)", "provider": "volcano"},
+        ]
+        llm_models += [
+            {"value": "doubao-seed-2-0-pro-260215", "label": "doubao-seed-2-0-pro (Volcano)", "provider": "volcano"},
+            {"value": "doubao-seed-2-0-lite-260215", "label": "doubao-seed-2-0-lite (Volcano)", "provider": "volcano"},
+        ]
+
+    return {
+        "providers": {"grs": has_grs, "volcano": has_volcano},
+        "image_models": image_models,
+        "video_models": video_models,
+        "llm_models": llm_models,
+    }
+
+
 @router.get("/config/auto-path/jianying")
 def get_jianying_auto_path() -> dict[str, Any]:
     """自动获取剪映草稿默认路径"""

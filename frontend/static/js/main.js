@@ -4,8 +4,9 @@ import {
   fetchServiceStatus, stopService, clearService, restoreSession,
   fetchPreviewInfo, startPreview, renderVideo,
   exportJianyingDraft, exportFfmpegVideo, fetchExportStatus,
-  regenerateClapperboardImage, regenerateClapperboardVideo
-} from './api.js?v=20260330_1';
+  regenerateClapperboardImage, regenerateClapperboardVideo,
+  fetchProviderModels
+} from './api.js?v=20260418_1';
 import { formatStatus, renderAsrList, renderLlmList, renderChapters, renderClapperboard } from './ui.js';
 import { renderTimeline } from './timeline.js';
 import { initSettings } from './settings.js';
@@ -45,6 +46,7 @@ function getElements() {
     clapperImageMode: document.getElementById("clapperImageMode"),
     clapperImageModel: document.getElementById("clapperImageModel"),
     clapperVideoModel: document.getElementById("clapperVideoModel"),
+    clapperChatModel: document.getElementById("clapperChatModel"),
     clapperImageTranslation: document.getElementById("clapperImageTranslation"),
     pauseThreshold: document.getElementById("pauseThreshold"),
     safetyMargin: document.getElementById("safetyMargin"),
@@ -139,6 +141,7 @@ function buildClapperboardConfig(els, enableClapperboard) {
     prompt_style: els.clapperPromptStyle?.value || "扁平矢量",
     image_model: (els.clapperImageModel?.value || "").trim() || "doubao-seedream-4-5-251128",
     video_model: (els.clapperVideoModel?.value || "").trim() || "doubao-seedance-1-5-pro-251215",
+    chat_model: (els.clapperChatModel?.value || "").trim(),
     enable_cover: true,
     aspect_ratio: "9:16",
     image_size: "2K",
@@ -159,11 +162,49 @@ function buildCoverConfig(els, enableCover) {
     title: (els.coverTitle?.value || "").trim(),
     keyword: (els.coverKeyword?.value || "").trim(),
     use_script_cover: els.coverUseScript ? els.coverUseScript.checked : false,
-    image_model: (els.coverImageModel?.value || "").trim() || "doubao-seedream-4-5-251128",
+    image_model: (els.coverImageModel?.value || "").trim() || "nano-banana-2",
     aspect_ratio: aspectRatio,
     image_size: imageSize,
     frame_ms: 30,
   };
+}
+
+function populateModelDropdowns(els, models) {
+  if (!models) return;
+  const { image_models = [], video_models = [], llm_models = [], providers = {} } = models;
+
+  // 分镇板图片模型：默认 volcano doubao-seedream-4-5-251128
+  if (els.clapperImageModel && els.clapperImageModel.tagName === "SELECT") {
+    els.clapperImageModel.innerHTML = image_models.map(m =>
+      `<option value="${m.value}"${m.value === "doubao-seedream-4-5-251128" ? " selected" : ""}>${m.label}</option>`
+    ).join("") || `<option value="doubao-seedream-4-5-251128">doubao-seedream-4-5-251128</option>`;
+  }
+
+  // 分镇板视频模型：默认 volcano doubao-seedance-1-5-pro-251215
+  if (els.clapperVideoModel && els.clapperVideoModel.tagName === "SELECT") {
+    els.clapperVideoModel.innerHTML = video_models.map(m =>
+      `<option value="${m.value}"${m.value === "doubao-seedance-1-5-pro-251215" ? " selected" : ""}>${m.label}</option>`
+    ).join("") || `<option value="doubao-seedance-1-5-pro-251215">doubao-seedance-1-5-pro-251215</option>`;
+  }
+
+  // 分镇板 LLM 模型：默认第一项
+  if (els.clapperChatModel && els.clapperChatModel.tagName === "SELECT") {
+    els.clapperChatModel.innerHTML = [
+      `<option value="">默认（系统配置）</option>`,
+      ...llm_models.map(m => `<option value="${m.value}">${m.label}</option>`)
+    ].join("");
+  }
+
+  // 封面图片模型：默认 GRS nano-banana-2
+  if (els.coverImageModel && els.coverImageModel.tagName === "SELECT") {
+    els.coverImageModel.innerHTML = image_models.map(m =>
+      `<option value="${m.value}"${m.value === "nano-banana-2" ? " selected" : ""}>${m.label}</option>`
+    ).join("") || `<option value="nano-banana-2" selected>nano-banana-2 (GRS AI)</option>`;
+    // 如果没有 GRS 模型，尝试选择 volcano 默认
+    if (els.coverImageModel.value === "" && image_models.length > 0) {
+      els.coverImageModel.value = image_models[0].value;
+    }
+  }
 }
 
 function renderCover(artifacts, els) {
@@ -839,7 +880,7 @@ function initEventHandlers(els) {
 }
 
 // ========== 初始化 ==========
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   const els = getElements();
   
   // 调试日志
@@ -854,6 +895,14 @@ document.addEventListener("DOMContentLoaded", () => {
   updateLlmToggleUI(els);
   initEventHandlers(els);
   initSettings(els);
+
+  // 动态加载模型列表
+  try {
+    const models = await fetchProviderModels();
+    populateModelDropdowns(els, models);
+  } catch (err) {
+    console.warn("[init] fetchProviderModels failed:", err);
+  }
   
   // 恢复会话状态（页面刷新后）
   restoreSessionState();

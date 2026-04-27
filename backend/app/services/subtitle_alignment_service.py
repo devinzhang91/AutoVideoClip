@@ -291,8 +291,8 @@ class SubtitleAlignmentService:
         asr_segments: list[dict[str, Any]],
         only_sentence_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
+        import asyncio
         prompt_cfg = load_prompt_template("alignment_prompt.json")
-        out: list[dict[str, Any]] = []
 
         seg_by_video: dict[int, list[dict[str, Any]]] = {}
         for seg in asr_segments:
@@ -306,13 +306,13 @@ class SubtitleAlignmentService:
                 }
             )
 
-        for video_item in correction_data.get("utterances_by_video", []) or []:
+        async def align_one_video(video_item: dict[str, Any]) -> list[dict[str, Any]]:
             video_index = int(video_item.get("video_index", -1))
             sentences = video_item.get("sentences", []) or []
             if only_sentence_ids is not None:
                 sentences = [s for s in sentences if str(s.get("id", "")) in only_sentence_ids]
             if not sentences:
-                continue
+                return []
 
             lightweight_sentences = [
                 {
@@ -324,7 +324,7 @@ class SubtitleAlignmentService:
                 }
                 for s in sentences
             ]
-            
+
             # 压缩数据（移除冗余，不改键名）
             compressed_sentences = compress_for_llm(lightweight_sentences, context="alignment")
             compressed_asr = compress_for_llm(seg_by_video.get(video_index, []), context="alignment")
@@ -332,11 +332,12 @@ class SubtitleAlignmentService:
             system_prompt, user_prompt, response_format = build_prompt(
                 prompt_cfg,
                 video_index=video_index,
-                asr_segments=compressed_asr,  # 使用压缩后的数据
-                sentences=compressed_sentences,  # 使用压缩后的数据
+                asr_segments=compressed_asr,
+                sentences=compressed_sentences,
                 json_schema=prompt_cfg.get("json_schema", {}),
             )
             llm_data = await self.llm_service.chat_json(system_prompt, user_prompt, response_format=response_format)
+            results: list[dict[str, Any]] = []
             for item in llm_data.get("segments", []) or []:
                 item_id = item.get("id", "")
                 # Parse sentence_index from id (format: video_index-sentence_index)
@@ -346,7 +347,7 @@ class SubtitleAlignmentService:
                         sentence_index = int(str(item_id).split("-")[1])
                 except (ValueError, IndexError):
                     pass
-                out.append(
+                results.append(
                     {
                         "id": item_id,
                         "video_index": int(item.get("video_index", video_index)),
@@ -360,7 +361,14 @@ class SubtitleAlignmentService:
                         "alignment_source": "llm",
                     }
                 )
+            return results
 
+        # 多视频并行 LLM alignment（在线 API 无并发限制，视频数通常 ≤5）
+        video_items = correction_data.get("utterances_by_video", []) or []
+        all_results = await asyncio.gather(*(align_one_video(vi) for vi in video_items))
+        out: list[dict[str, Any]] = []
+        for results in all_results:
+            out.extend(results)
         return out
 
     def merge_hybrid(

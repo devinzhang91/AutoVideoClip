@@ -406,16 +406,22 @@ class PipelineService:
     async def _extract_audio(
         self, task_id: str, videos: list[dict], step_logger: StepLogger
     ) -> list[dict[str, Any]]:
-        """Extract audio from videos."""
-        audio_files: list[dict[str, Any]] = []
+        """Extract audio from videos in parallel."""
         total_videos = len(videos)
-        for i, video in enumerate(videos):
+
+        async def extract_one(i: int, video: dict) -> dict[str, Any]:
             video_path = self.fm.task_dir(task_id) / video["original_path"]
             audio_path = self.fm.task_dir(task_id) / "audio" / f"video_{video['index']}.wav"
             step_logger.log_substep("提取音频", i + 1, total_videos, f"video_{video['index']}")
-            self.audio_service.extract_wav_16k_mono(video_path=video_path, output_path=audio_path)
-            audio_files.append({"video_index": video["index"], "audio_path": str(audio_path)})
-        return audio_files
+            await asyncio.to_thread(
+                self.audio_service.extract_wav_16k_mono,
+                video_path=video_path,
+                output_path=audio_path,
+            )
+            return {"video_index": video["index"], "audio_path": str(audio_path)}
+
+        results = await asyncio.gather(*(extract_one(i, v) for i, v in enumerate(videos)))
+        return sorted(results, key=lambda x: x["video_index"])
 
     async def _perform_asr(
         self, task_id: str, audio_files: list[dict], step_logger: StepLogger
@@ -560,7 +566,8 @@ class PipelineService:
         async def correct_one_chunk(item: dict[str, Any], index: int) -> dict[str, Any]:
             async with self._llm_correction_semaphore:
                 step_logger.log_substep("文本校正", index + 1, total_chunks, f"paragraph_{item.get('paragraph_index', index)}")
-                chunk_script = item.get("matched_script_paragraph") or script
+                # 单视频时使用完整脚本；多视频时用各视频对应的段落（matched_script_paragraph 为空则降级到完整脚本）
+                chunk_script = (item.get("matched_script_paragraph") if total_chunks > 1 else None) or script
                 chunk_merged_text_by_video = [
                     {"video_index": item.get("video_index"), "merged_text": item.get("merged_text", "")}
                 ]
@@ -608,8 +615,13 @@ class PipelineService:
                     task_id, chunk.get("video_index"), expected_count, actual_count
                 )
             elif is_low_sentence_coverage(expected_count, actual_count):
+                fallback_item = build_passthrough_correction_item(
+                    source_item=source_item,
+                    corrected_merged_text=str(result.get("corrected_script", "") or ""),
+                )
+                chunk_utterances = [fallback_item]
                 logger.warning(
-                    "[PipelineService] Low correction sentence coverage, keep LLM output: "
+                    "[PipelineService] Low correction sentence coverage, fallback to ASR passthrough: "
                     "task=%s video=%s expected=%d actual=%d",
                     task_id, chunk.get("video_index"), expected_count, actual_count
                 )
@@ -794,15 +806,20 @@ class PipelineService:
         self, task_id: str, videos: list[dict], clips: list[dict],
         segments: list[dict], step_logger: StepLogger
     ) -> list[dict[str, Any]]:
-        """Perform FFmpeg clip operations."""
+        """Perform FFmpeg clip operations in parallel."""
         step_logger.start_step("ffmpeg_clip")
         self._update_status(task_id, "ffmpeg_clip", 80, "processing")
         total_clips = len(clips)
-        subtitle_tracks: list[dict[str, Any]] = []
 
-        for i, clip in enumerate(clips):
-            if i % 5 == 0:
-                task_manager.check_stop()
+        task_manager.check_stop()
+
+        # 限制并发 ffmpeg 进程数，避免磁盘 I/O 争用
+        ffmpeg_sem = asyncio.Semaphore(4)
+        completed_count = 0
+        count_lock = asyncio.Lock()
+
+        async def clip_one(i: int, clip: dict) -> dict[str, Any]:
+            nonlocal completed_count
 
             video_index = int(clip["video_index"])
             src_video = next(v for v in videos if v["index"] == video_index)
@@ -812,17 +829,22 @@ class PipelineService:
             clip_start = float(clip["time_range"]["start"])
             clip_end = float(clip["time_range"]["end"])
             out_path = self.fm.task_dir(task_id) / "segments" / f"{clip_id}.mp4"
-
-            if i % 5 == 0 or i == total_clips - 1:
-                step_logger.log_substep("视频裁剪", i + 1, total_clips, clip_id)
-                progress_msg = f"片段 {i+1}/{total_clips}: {clip_id}"
-                self._update_status(task_id, "ffmpeg_clip", 80 + min(5, (i * 5 // max(1, total_clips))),
-                                   "processing", message=progress_msg)
-
-            self.ffmpeg_service.clip_video(src_path, clip_start, clip_end, out_path)
-
             sub_path = self.fm.task_dir(task_id) / "subtitles" / f"{clip_id}.srt"
-            self.ffmpeg_service.write_simple_srt(sub_path, clip.get("text", ""), max(0.2, clip_end - clip_start))
+
+            async with ffmpeg_sem:
+                await asyncio.to_thread(self.ffmpeg_service.clip_video, src_path, clip_start, clip_end, out_path)
+                await asyncio.to_thread(
+                    self.ffmpeg_service.write_simple_srt, sub_path, clip.get("text", ""), max(0.2, clip_end - clip_start)
+                )
+
+            async with count_lock:
+                completed_count += 1
+                current = completed_count
+            if current % 5 == 0 or current == total_clips:
+                step_logger.log_substep("视频裁剪", current, total_clips, clip_id)
+                progress_msg = f"已完成 {current}/{total_clips}: {clip_id}"
+                self._update_status(task_id, "ffmpeg_clip", 80 + min(5, (current * 5 // max(1, total_clips))),
+                                   "processing", message=progress_msg)
 
             clip_subtitle_segments = []
             source_segment_ids = clip.get("source_segments", [])
@@ -837,13 +859,14 @@ class PipelineService:
                             "start_time": seg.get("start_time", 0), "end_time": seg.get("end_time", 0),
                         })
 
-            subtitle_tracks.append({
+            return {
                 "clip_id": clip_id, "video_index": video_index,
                 "chapter_index": clip.get("chapter_index"),
                 "subtitle_path": str(sub_path), "text": clip.get("text", ""),
                 "segments": clip_subtitle_segments, "clip_start_time": clip_start,
-            })
+            }
 
+        subtitle_tracks = list(await asyncio.gather(*(clip_one(i, c) for i, c in enumerate(clips))))
         step_logger.end_step(f"完成 {total_clips} 个片段")
         return subtitle_tracks
 
